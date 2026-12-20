@@ -3,9 +3,13 @@
 
 #pragma once
 
-namespace pyc {
-
+namespace mxc {
 class Editor;
+} // namespace mxc
+
+#include "core/mxc.h"
+
+namespace pyc {
 
 /* repl_complete's answer (PY_REPL_COMPLETE/_INCOMPLETE/_INVALID), or Unknown
  * when no py object is linked. */

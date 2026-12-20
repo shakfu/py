@@ -16,8 +16,6 @@
 #include <string>
 #include <vector>
 
-#include <sys/types.h>
-
 namespace pyc::lsp {
 
 class Process : public std::enable_shared_from_this<Process> {
@@ -32,7 +30,7 @@ class Process : public std::enable_shared_from_this<Process> {
 	Process &operator=(const Process &) = delete;
 
 	void send(const std::string &json_text); /* any thread; dropped after stop() */
-	/* Send `last`, close stdin; SIGTERM after 2 s, SIGKILL after 2 more. Returns at once. */
+	/* Send `last`, close stdin; terminate after 2 s, kill after 2 more. Returns at once. */
 	void stop(const std::vector<std::string> &last = {});
 	std::string stderr_tail() const; /* last 20 lines */
 
@@ -41,13 +39,31 @@ class Process : public std::enable_shared_from_this<Process> {
 
   private:
 	Process() = default;
-	void run();
+
+	/* Shared: process.cpp. */
+	void kill_later();
+	bool next_out(std::string *msg); /* writer: blocks; false = close stdin */
+	void add_stderr(const char *p, size_t n);
+	void mark_exited();
+	void report_exit(const std::string &reason); /* run()'s last call */
+
+	/* Backend: process_posix.cpp, process_win.cpp or process_none.cpp. */
+	void run(); /* spawn, pump, wait */
+	void terminate_locked(bool force); /* m_ held; not spawned yet sets doomed_ */
+#ifdef _WIN32
+	void read_loop(void *h);
+	void drain_loop(void *h);
+	void write_loop(void *h);
+	void *proc_ = nullptr; /* HANDLE */
+	void *job_ = nullptr;  /* HANDLE: kills the server's process tree */
+#else
+	bool wait_readable(int fd, bool *done);
 	void read_loop(int fd);
 	void drain_loop(int fd);
 	void write_loop(int fd);
-	void kill_later();
-	void signal_locked(int sig);
-	bool wait_readable(int fd, bool *done);
+	int pid_ = 0;
+	int wake_[2] = {-1, -1}; /* write end closed when the child exits */
+#endif
 
 	std::vector<std::string> argv_;
 	MessageFn on_message_;
@@ -58,15 +74,18 @@ class Process : public std::enable_shared_from_this<Process> {
 	std::deque<std::string> out_;
 	bool closing_ = false; /* no more sends; writer closes stdin when drained */
 	bool stopping_ = false;
-	bool doomed_ = false; /* SIGKILL as soon as spawned */
+	bool doomed_ = false; /* kill as soon as spawned */
 	std::atomic<bool> exited_{false};
-	pid_t pid_ = 0;
-	int wake_[2] = {-1, -1}; /* write end closed when the child exits */
 	std::deque<std::string> tail_;
 	std::string partial_;
 };
 
-/* argv for `$SHELL -l -c 'exec <command>'`; "auto" picks the first server found. */
+/* argv for `$SHELL -l -c 'exec <command>'`, or `cmd.exe /d /s /c <command>` on
+ * Windows. "auto" picks the first server found; on Windows, {} if none is on PATH. */
 std::vector<std::string> shell_command(const std::string &command);
+
+/* False in builds without a process backend (PYC_LSP=OFF): start() fails at once. */
+bool supported();
+int current_pid();
 
 } // namespace pyc::lsp

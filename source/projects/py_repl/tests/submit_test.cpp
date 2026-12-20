@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 /* submit_test.cpp -- pyc::return_action (py_repl-spec.md, 2.3). */
 
-#include "core/editor.h"
+#include "mxcode/core/editor.h"
+#include "core/mxc.h"
 #include "core/submit.h"
 #include "test.h"
 

@@ -146,7 +146,7 @@
 		</attribute>
 		<attribute name="autoload" get="1" set="1" type="int" size="1">
 			<digest>Read file when set</digest>
-			<description>Reads <at>file</at> into the editor when the attribute is set. Default 1.</description>
+			<description>Reads <at>file</at> into the editor when <at>file</at> is set and when the patch opens. Default 1.</description>
 			<attributelist><attribute name="style" get="1" set="1" type="symbol" size="1" value="onoff" /></attributelist>
 		</attribute>
 		<attribute name="autowrite" get="1" set="1" type="int" size="1">
@@ -161,7 +161,7 @@
 		</attribute>
 		<attribute name="file" get="1" set="1" type="symbol" size="1">
 			<digest>Python file</digest>
-			<description>Path of a .py file. Read when set if <at>autoload</at> is on; written by <at>autowrite</at> and by Save in the context menu. Text saved with the patch wins over the file.</description>
+			<description>Path of a .py file: absolute, or a name found in the Max search path. Read when set if <at>autoload</at> is on; written by <at>autowrite</at> and by Save in the context menu. When the file is found at load, it wins over the text saved with the patch, which is the fallback.</description>
 		</attribute>
 		<attribute name="snippets" get="1" set="1" type="symbol" size="1">
 			<digest>Snippets file</digest>

@@ -4,7 +4,7 @@
 
 #pragma once
 
-#include "core/completion_item.h"
+#include "mxcode/core/completion_item.h"
 #include "core/python_env.h"
 #include "lsp/types.h"
 
@@ -14,6 +14,8 @@
 #include <vector>
 
 namespace pyc::lsp {
+
+using mxc::CompletionItem;
 
 /* `CompletionItem[]` or `CompletionList`; at most `limit` items. */
 std::vector<CompletionItem> completion_items(const nlohmann::json &result, const std::string &text, bool utf16,
@@ -33,7 +35,7 @@ nlohmann::json python_init_options(const PythonEnv &env);
  * `settings` (null when absent), or all of `settings` when no section is given. */
 nlohmann::json configuration_reply(const nlohmann::json &settings, const nlohmann::json &params);
 
-std::string path_to_uri(const std::string &path); /* file:// + percent-encoded path */
+std::string path_to_uri(const std::string &path); /* file:// + percent-encoded path; C:/x -> file:///C:/x */
 std::string uri_to_path(const std::string &uri);  /* "" if not a file URI */
 
 } // namespace pyc::lsp

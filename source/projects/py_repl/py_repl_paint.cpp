@@ -12,10 +12,6 @@ using namespace pyc;
 
 namespace {
 
-const int kRole[py_code::TokenTypeCount] = {RoleText,  RoleKeyword, RoleBuiltin, RoleFunction, RoleClass,
-											RoleDecorator, RoleString, RoleEscape, RoleNumber,	 RoleSelf,
-											RoleComment, RoleBracket, RoleOperator};
-
 int kind_role(Kind k) {
 	switch (k) {
 	case Kind::Err:
@@ -100,17 +96,16 @@ struct Painter {
 	}
 
 	/* Draws tokens of `line` (offset `ls`) clipped to [rb, re). */
-	void tokens(int part, const std::vector<py_code::Token> &toks, int ls, int rb, int re, double base) {
+	void tokens(int part, const std::vector<Token> &toks, int ls, int rb, int re, double base) {
 		const std::string &text = part_editor(x, part).text();
-		for (const py_code::Token &t : toks) {
+		for (const Token &t : toks) {
 			const int a = std::max(ls + t.col, rb), b = std::min(ls + t.col + t.length, re);
 			if (a >= b)
 				continue;
 			const std::string piece = text.substr((size_t)a, (size_t)(b - a));
 			if (piece.find_first_not_of(" \t") == std::string::npos)
 				continue;
-			const int tt = (int)t.type;
-			show(color(x, tt >= 0 && tt < py_code::TokenTypeCount ? kRole[tt] : RoleText), x_at(part, rb, a), base, piece);
+			show(color(x, t.role >= 0 && t.role < RoleCount ? t.role : RoleText), x_at(part, rb, a), base, piece);
 		}
 	}
 
@@ -287,7 +282,7 @@ struct Painter {
 			if (ed.has_selection())
 				range(part, ed.sel_start(), ed.sel_end(), color(x, RoleSel));
 		}
-		const py_code::BracketMatch bm = st.in_syntax.match_bracket(st.in_ed.caret());
+		const BracketMatch bm = st.in_syntax.match_bracket(st.in_ed.caret());
 		if (st.focus == PartInput && bm.valid()) {
 			range(PartInput, bm.first, utf8_next(st.in_ed.text(), bm.first), color(x, RoleMatch));
 			range(PartInput, bm.second, utf8_next(st.in_ed.text(), bm.second), color(x, RoleMatch));

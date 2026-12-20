@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 /* stack_test.cpp -- pyc::Stack and content_rows (py_repl-spec.md, 2.4). */
 
-#include "core/editor.h"
-#include "core/layout.h"
+#include "mxcode/core/editor.h"
+#include "mxcode/core/layout.h"
+#include "core/mxc.h"
 #include "core/stack.h"
 #include "test.h"
 

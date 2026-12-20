@@ -5,36 +5,34 @@
 
 #include "core/python_env.h"
 
-#include <cstdlib>
+#include <chrono>
+#include <filesystem>
 #include <fstream>
 #include <string>
 
-#include <sys/stat.h>
-#include <unistd.h>
-
 using namespace pyc;
 using std::string;
+namespace fs = std::filesystem;
 
 namespace {
 
-/* A fresh <tmp>/pkg directory; the package root of the fake layout. */
+/* A fresh <tmp>/py_code_env_<n>/pkg path; the package root of the fake layout. */
 string fresh_package() {
-	char tmpl[] = "/tmp/py_code_env_XXXXXX";
-	const char *dir = ::mkdtemp(tmpl);
-	CHECK(dir != nullptr);
-	return string(dir ? dir : "/tmp") + "/pkg";
+	static int serial = 0;
+	const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+	const fs::path dir = fs::temp_directory_path() / ("py_code_env_" + std::to_string(stamp) + "_" + std::to_string(++serial));
+	fs::remove_all(dir);
+	CHECK(fs::create_directories(dir));
+	return (dir / "pkg").generic_string();
 }
 
-void mkdirs(const string &p) {
-	for (size_t i = 1; i <= p.size(); ++i)
-		if (i == p.size() || p[i] == '/')
-			::mkdir(p.substr(0, i).c_str(), 0755);
-}
+void mkdirs(const string &p) { fs::create_directories(p); }
 
 void touch(const string &p, bool exe) {
 	mkdirs(p.substr(0, p.find_last_of('/')));
 	std::ofstream(p) << "#!/bin/sh\n";
-	::chmod(p.c_str(), exe ? 0755 : 0644);
+	const auto x = fs::perms::owner_exec | fs::perms::group_exec | fs::perms::others_exec;
+	fs::permissions(p, x, exe ? fs::perm_options::add : fs::perm_options::remove);
 }
 
 const char *kFw = "/Python.framework/Versions/Current/bin/python3";
@@ -73,11 +71,14 @@ TEST(python_env_framework_ext) {
 	CHECK_EQ(e.paths.size(), size_t(1));
 }
 
+/* Windows has no execute bit to clear. */
+#ifndef _WIN32
 TEST(python_env_framework_ext_not_executable) {
 	const string b = fresh_package() + "/externals/py.mxo";
 	touch(b + "/Contents/Resources" + kFw, false);
 	CHECK_EQ(bundled_python(b).executable, string());
 }
+#endif
 
 TEST(python_env_framework_pkg) {
 	const string pkg = fresh_package();

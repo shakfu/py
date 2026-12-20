@@ -8,9 +8,8 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <mutex>
-
-#include <unistd.h>
 
 namespace pyc::lsp {
 
@@ -19,6 +18,13 @@ using json = nlohmann::json;
 namespace detail {
 
 std::string dump(const json &j) { return j.dump(-1, ' ', false, json::error_handler_t::replace); }
+
+/* Windows drive letters compare case-insensitively: servers may send c: for C:. */
+std::string path_key(std::string p) {
+	if (p.size() > 1 && p[1] == ':')
+		p[0] = char(std::tolower((unsigned char)p[0]));
+	return p;
+}
 
 /* Inbound queue: filled by process threads, drained by poll(). */
 struct Event {
@@ -126,7 +132,7 @@ class Server : public std::enable_shared_from_this<Server> {
 			  {"publishDiagnostics", json::object()}}},
 			{"workspace", {{"configuration", true}}},
 		};
-		init_id = request("initialize", {{"processId", int(getpid())},
+		init_id = request("initialize", {{"processId", current_pid()},
 										 {"clientInfo", {{"name", "py_code"}}},
 										 {"rootUri", root_uri},
 										 {"workspaceFolders", folders},
@@ -243,9 +249,9 @@ class Server : public std::enable_shared_from_this<Server> {
 		if (!params.is_object())
 			return;
 		if (method == "textDocument/publishDiagnostics") {
-			const std::string path = uri_to_path(params.value("uri", std::string()));
+			const std::string path = path_key(uri_to_path(params.value("uri", std::string())));
 			for (Document *d : docs) {
-				if (d->path_ != path || !d->sent_)
+				if (path_key(uri_to_path(d->uri_)) != path || !d->sent_)
 					continue;
 				d->diags_ = diagnostics(params.value("diagnostics", json::array()), *d->sent_, utf16);
 				++d->diag_serial_;

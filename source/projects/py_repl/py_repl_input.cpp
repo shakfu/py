@@ -4,7 +4,7 @@
 #include "py_repl.h"
 
 #include "ext_systime.h"
-#include "platform/clipboard.h"
+#include "mxcode/max/platform/clipboard.h"
 
 #include <algorithm>
 #include <cctype>
@@ -51,13 +51,11 @@ void finish(t_py_repl *x, int rev0, Popup popup, bool keep_goal, bool browsed) {
 	redraw(x);
 }
 
-bool reindent_char(uint32_t c) { return c == ')' || c == ']' || c == '}' || c == ':'; }
-
 void type(t_py_repl *x, uint32_t cp, Popup *popup) {
 	State &st = *x->st;
 	Editor &ed = st.in_ed;
 	ed.type_char(cp, x->autoclose != 0);
-	if (reindent_char(cp)) {
+	if (st.in_syntax.reindent_trigger(cp)) {
 		st.in_syntax.update(ed.text(), ed.revision());
 		const int n = st.in_syntax.reindent_at(ed.caret(), (int)x->tabwidth);
 		if (n >= 0)

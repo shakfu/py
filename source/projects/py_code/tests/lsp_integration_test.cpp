@@ -63,8 +63,8 @@ int main() {
 	/* Completion after `os.pa`. */
 	bool done = false;
 	int rev = -1;
-	std::vector<pyc::CompletionItem> items;
-	CHECK(doc->complete(int(text.size()), [&](int r, std::vector<pyc::CompletionItem> v) {
+	std::vector<mxc::CompletionItem> items;
+	CHECK(doc->complete(int(text.size()), [&](int r, std::vector<mxc::CompletionItem> v) {
 		rev = r;
 		items = std::move(v);
 		done = true;
@@ -72,7 +72,7 @@ int main() {
 	CHECK(wait_for([&] { return done; }, 60));
 	CHECK_EQ(rev, 1);
 	bool path = false;
-	for (const pyc::CompletionItem &c : items)
+	for (const mxc::CompletionItem &c : items)
 		path = path || c.insert == "path";
 	CHECK(path);
 	CHECK(items.size() <= 200);
@@ -109,13 +109,13 @@ int main() {
 	api->set_text(api_text, 1);
 	done = false;
 	items.clear();
-	CHECK(api->complete(int(api_text.size()), [&](int, std::vector<pyc::CompletionItem> v) {
+	CHECK(api->complete(int(api_text.size()), [&](int, std::vector<mxc::CompletionItem> v) {
 		items = std::move(v);
 		done = true;
 	}));
 	CHECK(wait_for([&] { return done; }, 60));
 	bool dictionary = false;
-	for (const pyc::CompletionItem &c : items)
+	for (const mxc::CompletionItem &c : items)
 		dictionary = dictionary || c.insert == "Dictionary";
 	CHECK(dictionary);
 	api.reset();

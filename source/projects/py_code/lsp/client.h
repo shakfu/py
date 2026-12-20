@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include "core/completion_item.h"
+#include "mxcode/core/completion_item.h"
 #include "core/python_env.h"
 #include "lsp/types.h"
 
@@ -18,6 +18,8 @@
 #include <vector>
 
 namespace pyc::lsp {
+
+using mxc::CompletionItem;
 
 namespace detail {
 class Server;

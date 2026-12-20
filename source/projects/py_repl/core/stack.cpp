@@ -3,8 +3,9 @@
 
 #include "core/stack.h"
 
-#include "core/editor.h"
-#include "core/layout.h"
+#include "mxcode/core/editor.h"
+#include "mxcode/core/layout.h"
+#include "core/mxc.h"
 
 #include <algorithm>
 

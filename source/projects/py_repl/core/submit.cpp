@@ -3,7 +3,8 @@
 
 #include "core/submit.h"
 
-#include "core/editor.h"
+#include "mxcode/core/editor.h"
+#include "core/mxc.h"
 
 namespace pyc {
 

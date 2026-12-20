@@ -8,15 +8,16 @@
 #include "jgraphics.h"
 #include "jpatcher_api.h"
 
-#include "core/completion.h"
-#include "core/editor.h"
+#include "mxcode/core/completion.h"
+#include "mxcode/core/editor.h"
 #include "core/history.h"
-#include "core/layout.h"
-#include "core/palette.h"
+#include "mxcode/core/layout.h"
+#include "mxcode/core/palette.h"
 #include "core/stack.h"
 #include "core/submit.h"
 #include "core/transcript.h"
-#include "core/words.h"
+#include "mxcode/core/words.h"
+#include "core/mxc.h"
 #include "platform/keys.h"
 #include "py_syntax.h"
 
@@ -58,12 +59,12 @@ struct State {
 
 	Editor in_ed; /* before in_layout */
 	Layout in_layout;
-	py_code::Syntax in_syntax;
+	PySyntax in_syntax;
 
 	/* Input spans of the transcript, tokenized once, keyed by their text. */
-	py_code::Syntax scratch;
+	PySyntax scratch;
 	int scratch_rev = 0;
-	std::unordered_map<std::string, std::vector<std::vector<py_code::Token>>> tokens;
+	std::unordered_map<std::string, std::vector<std::vector<Token>>> tokens;
 
 	Stack stack;
 	History hist;
@@ -150,7 +151,7 @@ void clear_transcript(t_py_repl *x);
 void paste(t_py_repl *x);
 void copy(t_py_repl *x, bool cut);
 int cells_between(const std::string &s, int a, int b);
-const std::vector<std::vector<py_code::Token>> &span_tokens(t_py_repl *x, const std::string &code);
+const std::vector<std::vector<Token>> &span_tokens(t_py_repl *x, const std::string &code);
 
 /* py_repl_paint.cpp */
 void paint(t_py_repl *x, t_object *patcherview);

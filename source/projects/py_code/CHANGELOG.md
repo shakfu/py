@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.2.0] - Unreleased
 
+### Changed
+
+- Rebuilt on [mx-code](https://github.com/shakfu/mx-code), a submodule at `source/thirdparty/mx-code`: the editor, layout, palette, completion and the Max box come from the library. `py_code` keeps the Python syntax rules, the LSP client and the `py` lookup. The sources are a copy of `py_code` in [mx-code-adapters](https://github.com/shakfu/mx-code-adapters), where adapters are developed; change them there and copy them back. The grammar and nlohmann/json moved to `source/thirdparty/`.
+
 ### Added
 
 - Added `core/scroll.{h,cpp}`: `Layout`'s scroll and scroll bar as `pyc::Scroll`, which `Layout` forwards to. `py_repl` scrolls two `Layout`s with one `Scroll`, so the scroll math exists once.

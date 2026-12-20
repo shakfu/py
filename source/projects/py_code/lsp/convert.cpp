@@ -212,11 +212,21 @@ json configuration_reply(const json &settings, const json &params) {
 	return out;
 }
 
+namespace {
+/* "C:/..." or "C:\\...": a Windows path, written file:///C:/... */
+bool drive_path(const std::string &p, size_t at) {
+	return p.size() > at + 2 && std::isalpha((unsigned char)p[at]) && p[at + 1] == ':' &&
+		   (p[at + 2] == '/' || p[at + 2] == '\\');
+}
+} // namespace
+
 std::string path_to_uri(const std::string &path) {
 	static const char hex[] = "0123456789ABCDEF";
-	std::string out = "file://";
-	for (unsigned char c : path) {
-		if (std::isalnum(c) || c == '/' || c == '-' || c == '.' || c == '_' || c == '~') {
+	const bool drive = drive_path(path, 0);
+	std::string out = drive ? "file:///" : "file://";
+	for (size_t i = 0; i < path.size(); ++i) {
+		const unsigned char c = drive && path[i] == '\\' ? '/' : path[i];
+		if (std::isalnum(c) || c == '/' || c == '-' || c == '.' || c == '_' || c == '~' || (drive && i == 1)) {
 			out += char(c);
 		} else {
 			out += '%';
@@ -246,6 +256,8 @@ std::string uri_to_path(const std::string &uri) {
 			out += uri[i];
 		}
 	}
+	if (out.size() > 0 && out[0] == '/' && drive_path(out, 1))
+		out.erase(0, 1);
 	return out;
 }
 

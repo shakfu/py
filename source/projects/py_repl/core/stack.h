@@ -6,12 +6,16 @@
 
 #pragma once
 
-#include "core/scroll.h"
+#include "mxcode/core/scroll.h"
 
-namespace pyc {
-
+namespace mxc {
 class Editor;
 class Layout;
+} // namespace mxc
+
+#include "core/mxc.h"
+
+namespace pyc {
 
 /* Rows of `layout` to draw for `ed`: none for empty text, and not the empty
  * row after a final newline (the transcript always ends with one). */

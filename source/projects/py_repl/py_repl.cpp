@@ -7,7 +7,7 @@
 
 #include "ext_systime.h"
 #include "jpatcher_syms.h"
-#include "platform/clipboard.h"
+#include "mxcode/max/platform/clipboard.h"
 #include "py_repl_abi.h"
 
 #include <algorithm>
@@ -171,7 +171,7 @@ void pyc::reveal_caret(t_py_repl *x) {
 	st.stack.scroll().ensure_row_visible(st.stack.row_of(part, L.row_of(ed.caret())));
 }
 
-const std::vector<std::vector<py_code::Token>> &pyc::span_tokens(t_py_repl *x, const std::string &code) {
+const std::vector<std::vector<Token>> &pyc::span_tokens(t_py_repl *x, const std::string &code) {
 	State &st = *x->st;
 	auto it = st.tokens.find(code);
 	if (it != st.tokens.end())
@@ -179,7 +179,7 @@ const std::vector<std::vector<py_code::Token>> &pyc::span_tokens(t_py_repl *x, c
 	if (st.tokens.size() > 4096)
 		st.tokens.clear(); /* bound the cache: entries are rebuilt on demand */
 	st.scratch.update(code, ++st.scratch_rev);
-	std::vector<std::vector<py_code::Token>> lines;
+	std::vector<std::vector<Token>> lines;
 	for (int l = 0; l < st.scratch.line_count(); ++l)
 		lines.push_back(st.scratch.tokens(l));
 	return st.tokens.emplace(code, std::move(lines)).first->second;
@@ -579,6 +579,18 @@ static void *py_repl_new(t_symbol *s, long argc, t_atom *argv) {
 	if (!x)
 		return nullptr;
 	x->st = new State; /* before jbox_new: setters may run from there on */
+	std::vector<CompletionItem> vocab;
+	auto add = [&](const std::vector<std::string> &names, int kind) {
+		for (const std::string &n : names) {
+			CompletionItem it;
+			it.label = it.insert = n;
+			it.kind = kind;
+			vocab.push_back(it);
+		}
+	};
+	add(python_builtins(), Words::KindFunction);
+	add(python_keywords(), Words::KindKeyword); /* after: a keyword's kind wins */
+	x->st->words.set_vocabulary(std::move(vocab));
 	set_defaults(x);
 	const long flags = JBOX_DRAWFIRSTIN | JBOX_TRANSPARENT | JBOX_DRAWINLAST | JBOX_HILITE | JBOX_GROWBOTH;
 	jbox_new(&x->box, flags, argc, argv);

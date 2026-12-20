@@ -1,3 +1,6 @@
 [submodule "source/max-sdk-base"]
 	path = source/max-sdk-base
 	url = https://github.com/Cycling74/max-sdk-base.git
+[submodule "source/thirdparty/mx-code"]
+	path = source/thirdparty/mx-code
+	url = git@github.com:shakfu/mx-code.git

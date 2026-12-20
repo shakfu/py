@@ -4,23 +4,24 @@
 #include "core/python_env.h"
 
 #include <algorithm>
-
-#include <dirent.h>
-#include <sys/stat.h>
-#include <unistd.h>
+#include <filesystem>
 
 namespace pyc {
 
 namespace {
 
+namespace fs = std::filesystem;
+
 bool is_dir(const std::string &p) {
-	struct stat s;
-	return ::stat(p.c_str(), &s) == 0 && S_ISDIR(s.st_mode);
+	std::error_code ec;
+	return fs::is_directory(p, ec);
 }
 
 bool is_exe(const std::string &p) {
-	struct stat s;
-	return ::stat(p.c_str(), &s) == 0 && S_ISREG(s.st_mode) && ::access(p.c_str(), X_OK) == 0;
+	std::error_code ec;
+	const fs::file_status s = fs::status(p, ec);
+	const auto x = fs::perms::owner_exec | fs::perms::group_exec | fs::perms::others_exec;
+	return !ec && fs::is_regular_file(s) && (s.permissions() & x) != fs::perms::none;
 }
 
 std::string parent(std::string p) {
@@ -33,16 +34,13 @@ std::string parent(std::string p) {
 /* <lib>/python3.*\/site-packages, sorted so the result is stable. */
 std::vector<std::string> site_packages(const std::string &lib) {
 	std::vector<std::string> out;
-	DIR *d = ::opendir(lib.c_str());
-	if (!d)
-		return out;
-	while (const dirent *e = ::readdir(d)) {
-		const std::string name = e->d_name;
+	std::error_code ec;
+	for (fs::directory_iterator it(lib, ec), end; !ec && it != end; it.increment(ec)) {
+		const std::string name = it->path().filename().string();
 		const std::string sp = lib + "/" + name + "/site-packages";
 		if (name.rfind("python3", 0) == 0 && is_dir(sp))
 			out.push_back(sp);
 	}
-	::closedir(d);
 	std::sort(out.begin(), out.end());
 	return out;
 }

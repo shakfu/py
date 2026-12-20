@@ -200,6 +200,10 @@ TEST(convert_uris) {
 	CHECK_EQ(uri_to_path("file:///t/%C3%A4%3a%23%3F%25.py"), std::string("/t/\xc3\xa4:#?%.py"));
 	CHECK_EQ(uri_to_path("file://localhost/a%20b"), std::string("/a b"));
 	CHECK_EQ(uri_to_path("untitled:x"), std::string(""));
+	CHECK_EQ(path_to_uri("C:/Users/a b/x.py"), std::string("file:///C:/Users/a%20b/x.py"));
+	CHECK_EQ(path_to_uri("c:\\Users\\x.py"), std::string("file:///c:/Users/x.py"));
+	CHECK_EQ(uri_to_path("file:///C:/Users/a%20b/x.py"), std::string("C:/Users/a b/x.py"));
+	CHECK_EQ(uri_to_path("file:///c%3A/x.py"), std::string("c:/x.py"));
 	const std::string p = "/tmp/py code \xc3\xa9/a.py";
 	CHECK_EQ(uri_to_path(path_to_uri(p)), p);
 }

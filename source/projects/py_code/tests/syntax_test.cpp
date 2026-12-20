@@ -1,35 +1,37 @@
 // SPDX-License-Identifier: MIT
-/* syntax_test.cpp -- headless checks for py_syntax (tree-sitter-python). */
+/* syntax_test.cpp -- headless checks for PySyntax (tree-sitter-python). */
 
 #include "test.h"
 
+#include "mxcode/core/palette.h"
 #include "py_syntax.h"
 
-using namespace py_code;
+using namespace mxc;
+using pyc::PySyntax;
 
 /* Role of the byte at `col` on `line`. */
-static TokenType role_at(Syntax &s, int line, int col) {
+static int role_at(PySyntax &s, int line, int col) {
 	for (const Token &t : s.tokens(line))
 		if (col >= t.col && col < t.col + t.length)
-			return t.type;
-	return TokenTypeCount;
+			return t.role;
+	return -1;
 }
 
-static Syntax &with(Syntax &s, const std::string &text) {
+static PySyntax &with(PySyntax &s, const std::string &text) {
 	static int rev = 0;
 	s.update(text, ++rev);
 	return s;
 }
 
 TEST(query_compiles) {
-	Syntax s;
+	PySyntax s;
 	with(s, "x = 1\n");
 	/* A broken query leaves every byte Default; `=` must be an operator. */
-	CHECK_EQ(role_at(s, 0, 2), Operator);
+	CHECK_EQ(role_at(s, 0, 2), (int)RoleOperator);
 }
 
 TEST(tokens_cover_line_without_gaps) {
-	Syntax s;
+	PySyntax s;
 	with(s, "def f(a, b=2):\n    return a  # done\n");
 	for (int line = 0; line < 2; ++line) {
 		int col = 0;
@@ -42,47 +44,47 @@ TEST(tokens_cover_line_without_gaps) {
 }
 
 TEST(roles) {
-	Syntax s;
+	PySyntax s;
 	with(s, "@dec\n"
 			"class Foo(Base):\n"
 			"    def m(self, x):\n"
 			"        print(len(x), MAX, None, \"a\\n\", 0x1f)  # c\n");
-	CHECK_EQ(role_at(s, 0, 0), Decorator);
-	CHECK_EQ(role_at(s, 1, 0), Keyword);   /* class */
-	CHECK_EQ(role_at(s, 1, 6), Class);     /* Foo */
-	CHECK_EQ(role_at(s, 1, 9), Bracket);   /* ( */
-	CHECK_EQ(role_at(s, 1, 10), Class);    /* Base */
-	CHECK_EQ(role_at(s, 2, 8), Function);  /* m */
-	CHECK_EQ(role_at(s, 2, 10), Self);     /* self */
-	CHECK_EQ(role_at(s, 3, 8), Builtin);   /* print */
-	CHECK_EQ(role_at(s, 3, 14), Builtin);  /* len */
-	CHECK_EQ(role_at(s, 3, 22), Number);   /* MAX: constant */
-	CHECK_EQ(role_at(s, 3, 27), Builtin);  /* None */
-	CHECK_EQ(role_at(s, 3, 33), String);   /* "a */
-	CHECK_EQ(role_at(s, 3, 35), Escape);   /* \n */
-	CHECK_EQ(role_at(s, 3, 40), Number);   /* 0x1f */
-	CHECK_EQ(role_at(s, 3, 47), Comment);
+	CHECK_EQ(role_at(s, 0, 0), (int)RoleMeta);
+	CHECK_EQ(role_at(s, 1, 0), (int)RoleKeyword);   /* class */
+	CHECK_EQ(role_at(s, 1, 6), (int)RoleType);     /* Foo */
+	CHECK_EQ(role_at(s, 1, 9), (int)RoleBracket);   /* ( */
+	CHECK_EQ(role_at(s, 1, 10), (int)RoleType);    /* Base */
+	CHECK_EQ(role_at(s, 2, 8), (int)RoleFunction);  /* m */
+	CHECK_EQ(role_at(s, 2, 10), (int)RoleSpecial);     /* self */
+	CHECK_EQ(role_at(s, 3, 8), (int)RoleBuiltin);   /* print */
+	CHECK_EQ(role_at(s, 3, 14), (int)RoleBuiltin);  /* len */
+	CHECK_EQ(role_at(s, 3, 22), (int)RoleNumber);   /* MAX: constant */
+	CHECK_EQ(role_at(s, 3, 27), (int)RoleBuiltin);  /* None */
+	CHECK_EQ(role_at(s, 3, 33), (int)RoleString);   /* "a */
+	CHECK_EQ(role_at(s, 3, 35), (int)RoleEscape);   /* \n */
+	CHECK_EQ(role_at(s, 3, 40), (int)RoleNumber);   /* 0x1f */
+	CHECK_EQ(role_at(s, 3, 47), (int)RoleComment);
 }
 
 TEST(multiline_string_and_fstring) {
-	Syntax s;
+	PySyntax s;
 	with(s, "x = \"\"\"one\n(two\n\"\"\"\ny = f\"{a}\"\n");
-	CHECK_EQ(role_at(s, 1, 0), String); /* the ( inside a docstring is text */
-	CHECK_EQ(role_at(s, 3, 6), Escape); /* { of the interpolation */
-	CHECK_EQ(role_at(s, 3, 7), Default); /* a */
+	CHECK_EQ(role_at(s, 1, 0), (int)RoleString); /* the ( inside a docstring is text */
+	CHECK_EQ(role_at(s, 3, 6), (int)RoleEscape); /* { of the interpolation */
+	CHECK_EQ(role_at(s, 3, 7), (int)RoleText); /* a */
 }
 
 TEST(incremental_update) {
-	Syntax s;
+	PySyntax s;
 	s.update("a = 1\n", 1);
 	s.update("a = 1\n", 1); /* same revision: no parse */
 	CHECK_EQ(s.parses(), 1);
 	s.update("a = 12\nb = 'x'\n", 2);
 	CHECK_EQ(s.parses(), 2);
-	CHECK_EQ(role_at(s, 0, 5), Number);
-	CHECK_EQ(role_at(s, 1, 4), String);
+	CHECK_EQ(role_at(s, 0, 5), (int)RoleNumber);
+	CHECK_EQ(role_at(s, 1, 4), (int)RoleString);
 	s.update("b = 'x'\n", 3); /* delete the first line */
-	CHECK_EQ(role_at(s, 0, 4), String);
+	CHECK_EQ(role_at(s, 0, 4), (int)RoleString);
 	CHECK(!s.has_error());
 }
 
@@ -98,11 +100,11 @@ TEST(incremental_matches_fresh) {
 		"class A:\n    pass\n",
 		"x = 1  # \xc3\xa9\ny = '\xc3\xbc'\n",
 	};
-	Syntax inc;
+	PySyntax inc;
 	int rev = 0;
 	for (const char *t : steps) {
 		inc.update(t, ++rev);
-		Syntax fresh;
+		PySyntax fresh;
 		fresh.update(t, 1);
 		CHECK_EQ(inc.line_count(), fresh.line_count());
 		for (int line = 0; line < fresh.line_count(); ++line) {
@@ -110,14 +112,14 @@ TEST(incremental_matches_fresh) {
 			CHECK_EQ(a.size(), b.size());
 			for (size_t k = 0; k < a.size() && k < b.size(); ++k) {
 				CHECK_EQ(a[k].col, b[k].col);
-				CHECK_EQ(a[k].type, b[k].type);
+				CHECK_EQ(a[k].role, b[k].role);
 			}
 		}
 	}
 }
 
 TEST(brackets) {
-	Syntax s;
+	PySyntax s;
 	with(s, "f(a[1], {2: '(' })\n");
 	BracketMatch m = s.match_bracket(1); /* caret before ( */
 	CHECK_EQ(m.first, 1);
@@ -135,7 +137,7 @@ TEST(brackets) {
 }
 
 TEST(brackets_unbalanced) {
-	Syntax s;
+	PySyntax s;
 	with(s, "f((1)\n");
 	CHECK(!s.match_bracket(1).valid());
 	BracketMatch m = s.match_bracket(2);
@@ -144,7 +146,7 @@ TEST(brackets_unbalanced) {
 }
 
 static int indent(const std::string &before, const std::string &after = "") {
-	Syntax s;
+	PySyntax s;
 	with(s, before + after);
 	return s.indent_at((int)before.size(), 4);
 }
@@ -171,7 +173,7 @@ TEST(indent_rules) {
 }
 
 static int reindent(const std::string &before, const std::string &after = "") {
-	Syntax s;
+	PySyntax s;
 	with(s, before + after);
 	return s.reindent_at((int)before.size(), 4);
 }
@@ -187,7 +189,7 @@ TEST(reindent_rules) {
 }
 
 static std::string span(const std::string &text, int caret, EvalMode mode, int a = -1, int b = -1) {
-	Syntax s;
+	PySyntax s;
 	with(s, text);
 	const EvalSpan e = s.eval_span(caret, a, b, mode);
 	return e.has_value() ? text.substr((size_t)e.start, (size_t)(e.end - e.start)) : "<none>";
@@ -206,7 +208,7 @@ TEST(eval_spans) {
 }
 
 TEST(expressions) {
-	Syntax s;
+	PySyntax s;
 	CHECK(s.is_expression("1 + 1"));
 	CHECK(s.is_expression("print('x')"));
 	CHECK(s.is_expression("f(a=1)  # kw"));

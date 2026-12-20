@@ -18,9 +18,10 @@ Side channel to the test: window/showMessage and logMessage with type 1.
 
 import json
 import os
-import select
+import queue
 import signal
 import sys
+import threading
 import time
 
 MODE = sys.argv[1] if len(sys.argv) > 1 else "normal"
@@ -215,10 +216,24 @@ def handle(msg):
         send({"id": mid, "error": {"code": -32601, "message": "unknown " + method}})
 
 
-def read_messages(timeout):
-    r, _, _ = select.select([IN], [], [], timeout)
-    if r:
+# A reader thread, not select(): Windows select() takes sockets only.
+CHUNKS = queue.Queue()
+
+
+def reader():
+    while True:
         chunk = os.read(IN, 65536)
+        CHUNKS.put(chunk)
+        if not chunk:
+            return
+
+
+def read_messages(timeout):
+    try:
+        chunk = CHUNKS.get(timeout=timeout)
+    except queue.Empty:
+        chunk = None
+    if chunk is not None:
         if not chunk:
             while MODE == "immortal":
                 time.sleep(1)
@@ -241,6 +256,7 @@ def read_messages(timeout):
 def main():
     if MODE == "immortal":
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    threading.Thread(target=reader, daemon=True).start()
     OUT.write(b"login shell noise\n")  # the client must skip bytes before a header
     OUT.flush()
     while True:

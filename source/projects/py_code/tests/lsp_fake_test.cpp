@@ -13,7 +13,10 @@ using namespace pyc::lsp;
 
 namespace {
 
-std::string cmd(const std::string &mode) { return "python3 '" PY_CODE_TEST_DIR "/fake_lsp.py' " + mode; }
+/* Double quotes: both sh and cmd.exe accept them. */
+std::string cmd(const std::string &mode) {
+	return "\"" PY_CODE_TEST_PYTHON "\" \"" PY_CODE_TEST_DIR "/fake_lsp.py\" " + mode;
+}
 
 template <class Pred> bool wait_for(Pred pred, double seconds = 20) {
 	const auto end = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
@@ -34,6 +37,9 @@ void settle(int ms) {
 
 bool contains(const std::string &s, const std::string &part) { return s.find(part) != std::string::npos; }
 
+/* On failure, prints the whole of `s`. */
+#define CHECK_HAS(s, part) CHECK_EQ(contains((s), (part)) ? std::string(part) : (s), std::string(part))
+
 bool ready(const std::shared_ptr<Document> &d) { return wait_for([&] { return d->state() == State::Ready; }); }
 
 /* Every child reaped; with `objects`, every Process freed too (no Document holds one). */
@@ -50,7 +56,7 @@ TEST(lsp_fake_session) {
 	set_wakeup([&] { ++wakes; });
 	auto doc = Document::open(cmd("normal"), kRoot, kRoot + "/a.py");
 	CHECK(doc->state() == State::Starting);
-	CHECK(!doc->complete(0, [](int, std::vector<pyc::CompletionItem>) {}));
+	CHECK(!doc->complete(0, [](int, std::vector<mxc::CompletionItem>) {}));
 	doc->set_text("x = 1\n", 1); /* held until Ready, then didOpen */
 	CHECK(ready(doc));
 	CHECK(wakes.load() > 0);
@@ -87,8 +93,8 @@ TEST(lsp_fake_session) {
 	const std::string text = "\xc3\xa9\xf0\x9f\x98\x80.ab";
 	doc->set_text(text, 3);
 	int got_rev = -1;
-	std::vector<pyc::CompletionItem> items;
-	CHECK(doc->complete(int(text.size()), [&](int rev, std::vector<pyc::CompletionItem> v) {
+	std::vector<mxc::CompletionItem> items;
+	CHECK(doc->complete(int(text.size()), [&](int rev, std::vector<mxc::CompletionItem> v) {
 		got_rev = rev;
 		items = std::move(v);
 	}));
@@ -151,8 +157,8 @@ TEST(lsp_fake_session) {
 	/* Slow reply: the server honours $/cancelRequest. */
 	first = second = 0;
 	doc->set_text("SLOW", 7);
-	CHECK(doc->complete(4, [&](int, std::vector<pyc::CompletionItem>) { ++first; }));
-	CHECK(doc->complete(4, [&](int, std::vector<pyc::CompletionItem>) { ++second; }));
+	CHECK(doc->complete(4, [&](int, std::vector<mxc::CompletionItem>) { ++first; }));
+	CHECK(doc->complete(4, [&](int, std::vector<mxc::CompletionItem>) { ++second; }));
 	CHECK(wait_for([&] { return contains(doc->error(), "cancelled"); }));
 	CHECK(wait_for([&] { return second == 1; }));
 	CHECK_EQ(first, 0);
@@ -160,16 +166,16 @@ TEST(lsp_fake_session) {
 	/* The server ignores the cancel and answers both: the first is still dropped. */
 	first = second = 0;
 	doc->set_text("STUBBORN", 8);
-	CHECK(doc->complete(4, [&](int, std::vector<pyc::CompletionItem>) { ++first; }));
-	CHECK(doc->complete(4, [&](int, std::vector<pyc::CompletionItem>) { ++second; }));
+	CHECK(doc->complete(4, [&](int, std::vector<mxc::CompletionItem>) { ++first; }));
+	CHECK(doc->complete(4, [&](int, std::vector<mxc::CompletionItem>) { ++second; }));
 	CHECK(wait_for([&] { return second == 1; }));
-	CHECK(contains(doc->error(), "late")); /* the first reply was processed before the second */
+	CHECK_HAS(doc->error(), "late"); /* the first reply was processed before the second */
 	CHECK_EQ(first, 0);
 
 	/* Stale revision: the callback reports the revision (and text) it answered for. */
 	got_rev = -1;
 	doc->set_text("ab", 9);
-	CHECK(doc->complete(2, [&](int rev, std::vector<pyc::CompletionItem> v) {
+	CHECK(doc->complete(2, [&](int rev, std::vector<mxc::CompletionItem> v) {
 		got_rev = rev;
 		items = std::move(v);
 	}));
@@ -183,7 +189,7 @@ TEST(lsp_fake_session) {
 
 	/* Destroying the document with a request pending: callback never runs. */
 	bool late = false;
-	CHECK(doc->complete(1, [&](int, std::vector<pyc::CompletionItem>) { late = true; }));
+	CHECK(doc->complete(1, [&](int, std::vector<mxc::CompletionItem>) { late = true; }));
 	doc.reset();
 	CHECK(no_processes());
 	settle(100);
@@ -200,9 +206,9 @@ TEST(lsp_fake_utf8_positions) {
 		CHECK_EQ(doc->diagnostics()[0].start, 10);
 		CHECK_EQ(doc->diagnostics()[0].end, 13);
 	}
-	std::vector<pyc::CompletionItem> items;
+	std::vector<mxc::CompletionItem> items;
 	bool done = false;
-	CHECK(doc->complete(9, [&](int, std::vector<pyc::CompletionItem> v) {
+	CHECK(doc->complete(9, [&](int, std::vector<mxc::CompletionItem> v) {
 		items = std::move(v);
 		done = true;
 	}));
@@ -247,7 +253,7 @@ TEST(lsp_fake_sharing) {
 	settle(300);
 	CHECK(b->state() == State::Ready);
 	bool done = false;
-	CHECK(b->complete(1, [&](int, std::vector<pyc::CompletionItem>) { done = true; }));
+	CHECK(b->complete(1, [&](int, std::vector<mxc::CompletionItem>) { done = true; }));
 	CHECK(wait_for([&] { return done; }));
 	CHECK(wait_for([] { return Process::live() == 3; }));
 
@@ -293,9 +299,9 @@ TEST(lsp_fake_crash) {
 	auto doc = Document::open(cmd("crash"), "", "/tmp/py_code_fake/crash.py");
 	doc->set_text("x", 1);
 	CHECK(wait_for([&] { return doc->state() == State::Failed; }));
-	CHECK(contains(doc->error(), "status 3"));
-	CHECK(contains(doc->error(), "fatal: boom")); /* stderr tail */
-	CHECK(!doc->complete(0, [](int, std::vector<pyc::CompletionItem>) {}));
+	CHECK_HAS(doc->error(), "status 3");
+	CHECK_HAS(doc->error(), "fatal: boom"); /* stderr tail */
+	CHECK(!doc->complete(0, [](int, std::vector<mxc::CompletionItem>) {}));
 	doc->set_text("y", 2); /* harmless */
 
 	/* No automatic restart; a new document retries with a new server. */
@@ -310,7 +316,7 @@ TEST(lsp_fake_crash) {
 TEST(lsp_fake_init_error) {
 	auto doc = Document::open(cmd("init-error"), "", "/tmp/py_code_fake/e.py");
 	CHECK(wait_for([&] { return doc->state() == State::Failed; }));
-	CHECK(contains(doc->error(), "initialize failed: nope"));
+	CHECK_HAS(doc->error(), "initialize failed: nope");
 	doc.reset();
 	CHECK(no_processes());
 }
@@ -318,7 +324,11 @@ TEST(lsp_fake_init_error) {
 TEST(lsp_bad_command) {
 	auto doc = Document::open("py_code_no_such_server_xyz --stdio", "", "/tmp/py_code_fake/n.py");
 	CHECK(wait_for([&] { return doc->state() == State::Failed; }));
-	CHECK(contains(doc->error(), "status 127"));
+#ifdef _WIN32
+	CHECK_HAS(doc->error(), "is not recognized"); /* cmd.exe's stderr; it exits with status 1 */
+#else
+	CHECK_HAS(doc->error(), "status 127");
+#endif
 	CHECK_EQ(doc->server_name(), std::string("py_code_no_such_server_xyz --stdio"));
 	auto none = Document::open("", "", "/tmp/py_code_fake/n.py");
 	CHECK(none->state() == State::Failed);
@@ -333,7 +343,7 @@ TEST(lsp_destroy_while_starting) {
 	for (int i = 0; i < 8; ++i) {
 		auto doc = Document::open(cmd("normal"), "", "/tmp/py_code_fake/s.py");
 		doc->set_text("x = 1", 1);
-		CHECK(!doc->complete(0, [](int, std::vector<pyc::CompletionItem>) {}));
+		CHECK(!doc->complete(0, [](int, std::vector<mxc::CompletionItem>) {}));
 		if (i % 2)
 			poll();
 	}
@@ -349,7 +359,7 @@ TEST(lsp_shutdown_all) {
 	shutdown_all();
 	CHECK(ready_doc->state() == State::Stopped);
 	CHECK(starting->state() == State::Stopped);
-	CHECK(!ready_doc->complete(0, [](int, std::vector<pyc::CompletionItem>) {}));
+	CHECK(!ready_doc->complete(0, [](int, std::vector<mxc::CompletionItem>) {}));
 	ready_doc->set_text("y", 2);
 	CHECK(no_processes(false)); /* the documents still hold their stopped servers */
 	poll();
