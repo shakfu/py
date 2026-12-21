@@ -5,6 +5,10 @@ Max that runs code in a linked `py` object's namespace. Written so it can be
 implemented from this document and `docs/dev/py_code-spec.md`. MIT-licensed.
 
 Directory: `source/projects/py_repl/`, plus additions to `source/projects/py/`.
+Sections 2 and 3 are now implemented in mx-code: the core in
+`source/projects/mxcode/repl/` (namespace `mxc::repl`), the box in
+`source/projects/mxcode/max/repl/` behind `mxc::repl::Language`. `py_repl.cpp`
+supplies the Python parts (3.2, completion, names).
 Language: C++17 for `py_repl` (ObjC++ for macOS helpers), C and Python for `py`.
 Target: macOS 11+, arm64 and x86_64, Max 8/9 SDK.
 

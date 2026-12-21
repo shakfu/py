@@ -1,0 +1,152 @@
+Start testing: Dec 21 18:45 JST
+----------------------------------------------------------
+1/5 Testing: py_api_stub
+1/5 Test: py_api_stub
+Command: "/opt/homebrew/opt/python@3.14/bin/python3.14" "/Users/sa/projects/personal/py/source/projects/py/scripts/gen_api_stub.py" "--check" "/Users/sa/projects/personal/py/source/projects/py/api.pyx" "/Users/sa/projects/personal/py/source/projects/py/api.pyi"
+Directory: /Users/sa/projects/personal/py/build-mxlocal/source/projects/py
+"py_api_stub" start time: Dec 21 18:45 JST
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.67 sec
+----------------------------------------------------------
+Test Passed.
+"py_api_stub" end time: Dec 21 18:45 JST
+"py_api_stub" time elapsed: 00:00:00
+----------------------------------------------------------
+
+2/5 Testing: py_repl_support
+2/5 Test: py_repl_support
+Command: "/opt/homebrew/bin/python3" "-B" "/Users/sa/projects/personal/py/source/projects/py/tests/test_py_repl_support.py"
+Directory: /Users/sa/projects/personal/py/build-mxlocal/source/projects/py
+"py_repl_support" start time: Dec 21 18:45 JST
+Output:
+----------------------------------------------------------
+23/23 passed
+<end of output>
+Test time =   0.07 sec
+----------------------------------------------------------
+Test Passed.
+"py_repl_support" end time: Dec 21 18:45 JST
+"py_repl_support" time elapsed: 00:00:00
+----------------------------------------------------------
+
+3/5 Testing: py_repl_harness
+3/5 Test: py_repl_harness
+Command: "/bin/sh" "/Users/sa/projects/personal/py/source/projects/py/tests/repl_harness/run.sh" "/Users/sa/projects/personal/py/build-mxlocal/source/projects/py/repl_harness"
+Directory: /Users/sa/projects/personal/py/build-mxlocal/source/projects/py
+"py_repl_harness" start time: Dec 21 18:45 JST
+Output:
+----------------------------------------------------------
+ok   expression displayed
+ok   print to OUT
+ok   traceback
+ok   SystemExit reported
+ok   validation refuses
+ok   kept stdout writes nowhere after its run
+ok   interrupt from another thread
+ok   interrupt with no run is refused
+ok   next run unaffected
+ok   re-entry is busy
+ok   complete: incomplete
+ok   complete: complete
+ok   names
+ok   abi
+ok   small sink refused
+ok   stdout restored
+all passed
+<end of output>
+Test time =   0.79 sec
+----------------------------------------------------------
+Test Passed.
+"py_repl_harness" end time: Dec 21 18:45 JST
+"py_repl_harness" time elapsed: 00:00:00
+----------------------------------------------------------
+
+4/5 Testing: py_code_tests
+4/5 Test: py_code_tests
+Command: "/Users/sa/projects/personal/py/build-mxlocal/source/projects/py_code/py_code_tests"
+Directory: /Users/sa/projects/personal/py/build-mxlocal/source/projects/py_code
+"py_code_tests" start time: Dec 21 18:45 JST
+Output:
+----------------------------------------------------------
+ok   convert_completion_array
+ok   convert_completion_list_text_edit
+ok   convert_completion_limit_and_null
+ok   convert_signature_offsets
+ok   convert_signature_string_labels
+ok   convert_signature_active_and_empty
+ok   convert_diagnostics
+ok   convert_uris
+ok   convert_python_settings
+ok   convert_configuration_reply
+ok   lsp_fake_session
+ok   lsp_fake_utf8_positions
+ok   lsp_fake_sharing
+ok   lsp_fake_python_env
+ok   lsp_fake_crash
+ok   lsp_fake_init_error
+ok   lsp_bad_command
+ok   lsp_destroy_while_starting
+ok   lsp_shutdown_all
+ok   lsp_stop_escalates_to_sigkill
+ok   framing_encode_round_trip
+ok   framing_split_chunks
+ok   framing_incomplete_body_waits
+ok   framing_garbage_preamble
+ok   framing_two_messages_one_chunk
+ok   framing_lf_separators_and_headers
+ok   framing_body_may_contain_blank_lines
+ok   framing_bad_header_skipped
+ok   position_table
+ok   position_clamping
+ok   position_inside_code_point
+ok   position_invalid_utf8
+ok   position_advance_units
+ok   position_line_index_reuse
+ok   python_env_missing_bundle
+ok   python_env_local_build
+ok   python_env_stubs
+ok   python_env_framework_ext
+ok   python_env_framework_ext_not_executable
+ok   python_env_framework_pkg
+ok   python_env_shared_or_static_ext
+ok   query_compiles
+ok   tokens_cover_line_without_gaps
+ok   roles
+ok   multiline_string_and_fstring
+ok   incremental_update
+ok   incremental_matches_fresh
+ok   brackets
+ok   brackets_unbalanced
+ok   indent_rules
+ok   reindent_rules
+ok   eval_spans
+ok   expressions
+ok   dedent_text
+<end of output>
+Test time =   7.70 sec
+----------------------------------------------------------
+Test Passed.
+"py_code_tests" end time: Dec 21 18:45 JST
+"py_code_tests" time elapsed: 00:00:07
+----------------------------------------------------------
+
+5/5 Testing: py_code_lsp_integration
+5/5 Test: py_code_lsp_integration
+Command: "/Users/sa/projects/personal/py/build-mxlocal/source/projects/py_code/py_code_lsp_integration"
+Directory: /Users/sa/projects/personal/py/build-mxlocal/source/projects/py_code
+"py_code_lsp_integration" start time: Dec 21 18:45 JST
+Output:
+----------------------------------------------------------
+pylsp published 0 diagnostics
+ok   pylsp integration
+<end of output>
+Test time =   2.37 sec
+----------------------------------------------------------
+Test Passed.
+"py_code_lsp_integration" end time: Dec 21 18:46 JST
+"py_code_lsp_integration" time elapsed: 00:00:02
+----------------------------------------------------------
+
+End testing: Dec 21 18:46 JST

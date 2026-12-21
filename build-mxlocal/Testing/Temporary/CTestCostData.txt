@@ -1,0 +1,6 @@
+py_api_stub 1 0.668669
+py_repl_support 1 0.0731973
+py_repl_harness 1 0.790518
+py_code_tests 1 7.70033
+py_code_lsp_integration 1 2.365
+---

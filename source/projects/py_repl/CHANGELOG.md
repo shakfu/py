@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The console box (painting, keys, mouse, persistence, the Ctrl+C monitor) and its headless core (`Transcript`, `History`, `Stack`, `return_action`) moved to mx-code as `mxcode_repl` (`max/repl/mxrepl.h`) and `mxcode/repl/`, with their tests. `py_repl.cpp` is now the adapter: the `py` link and `py_repl_abi.h` calls, dotted-name completion, and the Python names of `@py`, the colors and the saved keys. A second language can then reuse the box instead of copying it. Needs mx-code with `mxcode_repl`.
 - Links the mx-code editor core (`mxcode_core`) and `py_code`'s `PySyntax`, in place of `py_code`'s former core.
 
 ### Added

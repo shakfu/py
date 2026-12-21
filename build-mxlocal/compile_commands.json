@@ -1,0 +1,158 @@
+[
+{
+  "directory": "/Users/sa/projects/personal/py/build-mxlocal/source/projects/demo",
+  "command": "/usr/bin/cc -Ddemo_EXPORTS -I/Users/sa/projects/personal/py/source/max-sdk-base/script/../c74support/max-includes -I/Users/sa/projects/personal/py/source/max-sdk-base/script/../c74support/msp-includes -I/Users/sa/projects/personal/py/source/max-sdk-base/script/../c74support/jit-includes -F/Users/sa/projects/personal/py/source/max-sdk-base/c74support/msp-includes -F/Users/sa/projects/personal/py/source/max-sdk-base/c74support/jit-includes  -arch arm64 -mmacosx-version-min=10.11 -fPIC -o CMakeFiles/demo.dir/demo.c.o -c /Users/sa/projects/personal/py/source/projects/demo/demo.c",
+  "file": "/Users/sa/projects/personal/py/source/projects/demo/demo.c",
+  "output": "source/projects/demo/CMakeFiles/demo.dir/demo.c.o"
+},
+{
+  "directory": "/Users/sa/projects/personal/py/build-mxlocal/source/projects/jit.fill2",
+  "command": "/usr/bin/cc -Djit_fill2_EXPORTS -I/Users/sa/projects/personal/py/source/max-sdk-base/script/../c74support/max-includes -I/Users/sa/projects/personal/py/source/max-sdk-base/script/../c74support/msp-includes -I/Users/sa/projects/personal/py/source/max-sdk-base/script/../c74support/jit-includes -F/Users/sa/projects/personal/py/source/max-sdk-base/c74support/msp-includes -F/Users/sa/projects/personal/py/source/max-sdk-base/c74support/jit-includes  -arch arm64 -mmacosx-version-min=10.11 -fPIC -o CMakeFiles/jit.fill2.dir/max.jit.fill2.c.o -c /Users/sa/projects/personal/py/source/projects/jit.fill2/max.jit.fill2.c",
+  "file": "/Users/sa/projects/personal/py/source/projects/jit.fill2/max.jit.fill2.c",
+  "output": "source/projects/jit.fill2/CMakeFiles/jit.fill2.dir/max.jit.fill2.c.o"
+},
+{
+  "directory": "/Users/sa/projects/personal/py/build-mxlocal/source/projects/py",
+  "command": "/usr/bin/cc -Dpy_EXPORTS -I/Users/sa/projects/personal/py/source/max-sdk-base/script/../c74support/max-includes -I/Users/sa/projects/personal/py/source/max-sdk-base/script/../c74support/msp-includes -I/Users/sa/projects/personal/py/source/max-sdk-base/script/../c74support/jit-includes -I/opt/homebrew/opt/python@3.15/Frameworks/Python.framework/Versions/3.15/include/python3.15 -F/Users/sa/projects/personal/py/source/max-sdk-base/c74support/msp-includes -F/Users/sa/projects/personal/py/source/max-sdk-base/c74support/jit-includes  -arch arm64 -mmacosx-version-min=10.11 -fPIC -Wno-unused-result -Wsign-compare -Wunreachable-code -Wall -g -fwrapv -O3 -o CMakeFiles/py.dir/py.c.o -c /Users/sa/projects/personal/py/source/projects/py/py.c",
+  "file": "/Users/sa/projects/personal/py/source/projects/py/py.c",
+  "output": "source/projects/py/CMakeFiles/py.dir/py.c.o"
+},
+{
+  "directory": "/Users/sa/projects/personal/py/build-mxlocal/source/projects/py",
+  "command": "/usr/bin/cc -Dpy_EXPORTS -I/Users/sa/projects/personal/py/source/max-sdk-base/script/../c74support/max-includes -I/Users/sa/projects/personal/py/source/max-sdk-base/script/../c74support/msp-includes -I/Users/sa/projects/personal/py/source/max-sdk-base/script/../c74support/jit-includes -I/opt/homebrew/opt/python@3.15/Frameworks/Python.framework/Versions/3.15/include/python3.15 -F/Users/sa/projects/personal/py/source/max-sdk-base/c74support/msp-includes -F/Users/sa/projects/personal/py/source/max-sdk-base/c74support/jit-includes  -arch arm64 -mmacosx-version-min=10.11 -fPIC -Wno-unused-result -Wsign-compare -Wunreachable-code -Wall -g -fwrapv -O3 -o CMakeFiles/py.dir/api.c.o -c /Users/sa/projects/personal/py/source/projects/py/api.c",
+  "file": "/Users/sa/projects/personal/py/source/projects/py/api.c",
+  "output": "source/projects/py/CMakeFiles/py.dir/api.c.o"
+},
+{
+  "directory": "/Users/sa/projects/personal/py/build-mxlocal/source/projects/py_code",
+  "command": "/usr/bin/cc -DTREE_SITTER_HIDE_SYMBOLS  -std=gnu11 -arch arm64 -mmacosx-version-min=12.0 -fPIC -w -o CMakeFiles/py_code_grammar.dir/__/__/thirdparty/tree-sitter-python/src/parser.c.o -c /Users/sa/projects/personal/py/source/thirdparty/tree-sitter-python/src/parser.c",
+  "file": "/Users/sa/projects/personal/py/source/thirdparty/tree-sitter-python/src/parser.c",
+  "output": "source/projects/py_code/CMakeFiles/py_code_grammar.dir/__/__/thirdparty/tree-sitter-python/src/parser.c.o"
+},
+{
+  "directory": "/Users/sa/projects/personal/py/build-mxlocal/source/projects/py_code",
+  "command": "/usr/bin/cc -DTREE_SITTER_HIDE_SYMBOLS  -std=gnu11 -arch arm64 -mmacosx-version-min=12.0 -fPIC -w -o CMakeFiles/py_code_grammar.dir/__/__/thirdparty/tree-sitter-python/src/scanner.c.o -c /Users/sa/projects/personal/py/source/thirdparty/tree-sitter-python/src/scanner.c",
+  "file": "/Users/sa/projects/personal/py/source/thirdparty/tree-sitter-python/src/scanner.c",
+  "output": "source/projects/py_code/CMakeFiles/py_code_grammar.dir/__/__/thirdparty/tree-sitter-python/src/scanner.c.o"
+},
+{
+  "directory": "/Users/sa/projects/personal/py/build-mxlocal/source/projects/py_code",
+  "command": "/usr/bin/c++  -I/Users/sa/projects/personal/py/source/projects/py_code -I/Users/sa/projects/personal/py/source/projects/py_code/../../thirdparty/nlohmann/include -I/Users/sa/projects/personal/mx-code/source/projects/mxcode/.. -I/Users/sa/projects/personal/mx-code/source/thirdparty/tree-sitter/lib/include -std=gnu++17 -arch arm64 -mmacosx-version-min=12.0 -fPIC -Wall -Wextra -Wno-unused-parameter -o CMakeFiles/py_code_core.dir/py_syntax.cpp.o -c /Users/sa/projects/personal/py/source/projects/py_code/py_syntax.cpp",
+  "file": "/Users/sa/projects/personal/py/source/projects/py_code/py_syntax.cpp",
+  "output": "source/projects/py_code/CMakeFiles/py_code_core.dir/py_syntax.cpp.o"
+},
+{
+  "directory": "/Users/sa/projects/personal/py/build-mxlocal/source/projects/py_code",
+  "command": "/usr/bin/c++  -I/Users/sa/projects/personal/py/source/projects/py_code -I/Users/sa/projects/personal/py/source/projects/py_code/../../thirdparty/nlohmann/include -I/Users/sa/projects/personal/mx-code/source/projects/mxcode/.. -I/Users/sa/projects/personal/mx-code/source/thirdparty/tree-sitter/lib/include -std=gnu++17 -arch arm64 -mmacosx-version-min=12.0 -fPIC -Wall -Wextra -Wno-unused-parameter -o CMakeFiles/py_code_core.dir/core/python_env.cpp.o -c /Users/sa/projects/personal/py/source/projects/py_code/core/python_env.cpp",
+  "file": "/Users/sa/projects/personal/py/source/projects/py_code/core/python_env.cpp",
+  "output": "source/projects/py_code/CMakeFiles/py_code_core.dir/core/python_env.cpp.o"
+},
+{
+  "directory": "/Users/sa/projects/personal/py/build-mxlocal/source/projects/py_code",
+  "command": "/usr/bin/c++  -I/Users/sa/projects/personal/py/source/projects/py_code -I/Users/sa/projects/personal/py/source/projects/py_code/../../thirdparty/nlohmann/include -I/Users/sa/projects/personal/mx-code/source/projects/mxcode/.. -I/Users/sa/projects/personal/mx-code/source/thirdparty/tree-sitter/lib/include -std=gnu++17 -arch arm64 -mmacosx-version-min=12.0 -fPIC -Wall -Wextra -Wno-unused-parameter -o CMakeFiles/py_code_core.dir/lsp/client.cpp.o -c /Users/sa/projects/personal/py/source/projects/py_code/lsp/client.cpp",
+  "file": "/Users/sa/projects/personal/py/source/projects/py_code/lsp/client.cpp",
+  "output": "source/projects/py_code/CMakeFiles/py_code_core.dir/lsp/client.cpp.o"
+},
+{
+  "directory": "/Users/sa/projects/personal/py/build-mxlocal/source/projects/py_code",
+  "command": "/usr/bin/c++  -I/Users/sa/projects/personal/py/source/projects/py_code -I/Users/sa/projects/personal/py/source/projects/py_code/../../thirdparty/nlohmann/include -I/Users/sa/projects/personal/mx-code/source/projects/mxcode/.. -I/Users/sa/projects/personal/mx-code/source/thirdparty/tree-sitter/lib/include -std=gnu++17 -arch arm64 -mmacosx-version-min=12.0 -fPIC -Wall -Wextra -Wno-unused-parameter -o CMakeFiles/py_code_core.dir/lsp/convert.cpp.o -c /Users/sa/projects/personal/py/source/projects/py_code/lsp/convert.cpp",
+  "file": "/Users/sa/projects/personal/py/source/projects/py_code/lsp/convert.cpp",
+  "output": "source/projects/py_code/CMakeFiles/py_code_core.dir/lsp/convert.cpp.o"
+},
+{
+  "directory": "/Users/sa/projects/personal/py/build-mxlocal/source/projects/py_code",
+  "command": "/usr/bin/c++  -I/Users/sa/projects/personal/py/source/projects/py_code -I/Users/sa/projects/personal/py/source/projects/py_code/../../thirdparty/nlohmann/include -I/Users/sa/projects/personal/mx-code/source/projects/mxcode/.. -I/Users/sa/projects/personal/mx-code/source/thirdparty/tree-sitter/lib/include -std=gnu++17 -arch arm64 -mmacosx-version-min=12.0 -fPIC -Wall -Wextra -Wno-unused-parameter -o CMakeFiles/py_code_core.dir/lsp/framing.cpp.o -c /Users/sa/projects/personal/py/source/projects/py_code/lsp/framing.cpp",
+  "file": "/Users/sa/projects/personal/py/source/projects/py_code/lsp/framing.cpp",
+  "output": "source/projects/py_code/CMakeFiles/py_code_core.dir/lsp/framing.cpp.o"
+},
+{
+  "directory": "/Users/sa/projects/personal/py/build-mxlocal/source/projects/py_code",
+  "command": "/usr/bin/c++  -I/Users/sa/projects/personal/py/source/projects/py_code -I/Users/sa/projects/personal/py/source/projects/py_code/../../thirdparty/nlohmann/include -I/Users/sa/projects/personal/mx-code/source/projects/mxcode/.. -I/Users/sa/projects/personal/mx-code/source/thirdparty/tree-sitter/lib/include -std=gnu++17 -arch arm64 -mmacosx-version-min=12.0 -fPIC -Wall -Wextra -Wno-unused-parameter -o CMakeFiles/py_code_core.dir/lsp/position.cpp.o -c /Users/sa/projects/personal/py/source/projects/py_code/lsp/position.cpp",
+  "file": "/Users/sa/projects/personal/py/source/projects/py_code/lsp/position.cpp",
+  "output": "source/projects/py_code/CMakeFiles/py_code_core.dir/lsp/position.cpp.o"
+},
+{
+  "directory": "/Users/sa/projects/personal/py/build-mxlocal/source/projects/py_code",
+  "command": "/usr/bin/c++  -I/Users/sa/projects/personal/py/source/projects/py_code -I/Users/sa/projects/personal/py/source/projects/py_code/../../thirdparty/nlohmann/include -I/Users/sa/projects/personal/mx-code/source/projects/mxcode/.. -I/Users/sa/projects/personal/mx-code/source/thirdparty/tree-sitter/lib/include -std=gnu++17 -arch arm64 -mmacosx-version-min=12.0 -fPIC -Wall -Wextra -Wno-unused-parameter -o CMakeFiles/py_code_core.dir/lsp/process.cpp.o -c /Users/sa/projects/personal/py/source/projects/py_code/lsp/process.cpp",
+  "file": "/Users/sa/projects/personal/py/source/projects/py_code/lsp/process.cpp",
+  "output": "source/projects/py_code/CMakeFiles/py_code_core.dir/lsp/process.cpp.o"
+},
+{
+  "directory": "/Users/sa/projects/personal/py/build-mxlocal/source/projects/py_code",
+  "command": "/usr/bin/c++  -I/Users/sa/projects/personal/py/source/projects/py_code -I/Users/sa/projects/personal/py/source/projects/py_code/../../thirdparty/nlohmann/include -I/Users/sa/projects/personal/mx-code/source/projects/mxcode/.. -I/Users/sa/projects/personal/mx-code/source/thirdparty/tree-sitter/lib/include -std=gnu++17 -arch arm64 -mmacosx-version-min=12.0 -fPIC -Wall -Wextra -Wno-unused-parameter -o CMakeFiles/py_code_core.dir/lsp/process_posix.cpp.o -c /Users/sa/projects/personal/py/source/projects/py_code/lsp/process_posix.cpp",
+  "file": "/Users/sa/projects/personal/py/source/projects/py_code/lsp/process_posix.cpp",
+  "output": "source/projects/py_code/CMakeFiles/py_code_core.dir/lsp/process_posix.cpp.o"
+},
+{
+  "directory": "/Users/sa/projects/personal/py/build-mxlocal/source/projects/py_code",
+  "command": "/usr/bin/c++ -Dpy_code_EXPORTS -I/Users/sa/projects/personal/py/source/max-sdk-base/c74support/max-includes -I/Users/sa/projects/personal/mx-code/source/projects/mxcode/.. -I/Users/sa/projects/personal/mx-code/source/thirdparty/tree-sitter/lib/include -I/Users/sa/projects/personal/py/source/projects/py_code -I/Users/sa/projects/personal/py/source/projects/py_code/../../thirdparty/nlohmann/include -F/Users/sa/projects/personal/py/source/max-sdk-base/c74support/msp-includes -F/Users/sa/projects/personal/py/source/max-sdk-base/c74support/jit-includes -std=gnu++17 -arch arm64 -mmacosx-version-min=12.0 -fPIC -Wall -Wextra -Wno-unused-parameter -Wno-cast-function-type-mismatch -o CMakeFiles/py_code.dir/py_code.cpp.o -c /Users/sa/projects/personal/py/source/projects/py_code/py_code.cpp",
+  "file": "/Users/sa/projects/personal/py/source/projects/py_code/py_code.cpp",
+  "output": "source/projects/py_code/CMakeFiles/py_code.dir/py_code.cpp.o"
+},
+{
+  "directory": "/Users/sa/projects/personal/py/build-mxlocal/source/projects/py_code",
+  "command": "/usr/bin/c++ -DPY_CODE_TEST_DIR=\\\"/Users/sa/projects/personal/py/source/projects/py_code/tests\\\" -DPY_CODE_TEST_PYTHON=\\\"/opt/homebrew/Frameworks/Python.framework/Versions/3.15/bin/python3.15\\\" -I/Users/sa/projects/personal/mx-code/cmake/../source/projects/mxcode/tests -I/Users/sa/projects/personal/py/source/projects/py_code -I/Users/sa/projects/personal/py/source/projects/py_code/../../thirdparty/nlohmann/include -I/Users/sa/projects/personal/mx-code/source/projects/mxcode/.. -I/Users/sa/projects/personal/mx-code/source/thirdparty/tree-sitter/lib/include -std=gnu++17 -arch arm64 -mmacosx-version-min=12.0 -o CMakeFiles/py_code_tests.dir/Users/sa/projects/personal/mx-code/source/projects/mxcode/tests/main.cpp.o -c /Users/sa/projects/personal/mx-code/source/projects/mxcode/tests/main.cpp",
+  "file": "/Users/sa/projects/personal/mx-code/source/projects/mxcode/tests/main.cpp",
+  "output": "source/projects/py_code/CMakeFiles/py_code_tests.dir/Users/sa/projects/personal/mx-code/source/projects/mxcode/tests/main.cpp.o"
+},
+{
+  "directory": "/Users/sa/projects/personal/py/build-mxlocal/source/projects/py_code",
+  "command": "/usr/bin/c++ -DPY_CODE_TEST_DIR=\\\"/Users/sa/projects/personal/py/source/projects/py_code/tests\\\" -DPY_CODE_TEST_PYTHON=\\\"/opt/homebrew/Frameworks/Python.framework/Versions/3.15/bin/python3.15\\\" -I/Users/sa/projects/personal/mx-code/cmake/../source/projects/mxcode/tests -I/Users/sa/projects/personal/py/source/projects/py_code -I/Users/sa/projects/personal/py/source/projects/py_code/../../thirdparty/nlohmann/include -I/Users/sa/projects/personal/mx-code/source/projects/mxcode/.. -I/Users/sa/projects/personal/mx-code/source/thirdparty/tree-sitter/lib/include -std=gnu++17 -arch arm64 -mmacosx-version-min=12.0 -o CMakeFiles/py_code_tests.dir/tests/lsp_convert_test.cpp.o -c /Users/sa/projects/personal/py/source/projects/py_code/tests/lsp_convert_test.cpp",
+  "file": "/Users/sa/projects/personal/py/source/projects/py_code/tests/lsp_convert_test.cpp",
+  "output": "source/projects/py_code/CMakeFiles/py_code_tests.dir/tests/lsp_convert_test.cpp.o"
+},
+{
+  "directory": "/Users/sa/projects/personal/py/build-mxlocal/source/projects/py_code",
+  "command": "/usr/bin/c++ -DPY_CODE_TEST_DIR=\\\"/Users/sa/projects/personal/py/source/projects/py_code/tests\\\" -DPY_CODE_TEST_PYTHON=\\\"/opt/homebrew/Frameworks/Python.framework/Versions/3.15/bin/python3.15\\\" -I/Users/sa/projects/personal/mx-code/cmake/../source/projects/mxcode/tests -I/Users/sa/projects/personal/py/source/projects/py_code -I/Users/sa/projects/personal/py/source/projects/py_code/../../thirdparty/nlohmann/include -I/Users/sa/projects/personal/mx-code/source/projects/mxcode/.. -I/Users/sa/projects/personal/mx-code/source/thirdparty/tree-sitter/lib/include -std=gnu++17 -arch arm64 -mmacosx-version-min=12.0 -o CMakeFiles/py_code_tests.dir/tests/lsp_fake_test.cpp.o -c /Users/sa/projects/personal/py/source/projects/py_code/tests/lsp_fake_test.cpp",
+  "file": "/Users/sa/projects/personal/py/source/projects/py_code/tests/lsp_fake_test.cpp",
+  "output": "source/projects/py_code/CMakeFiles/py_code_tests.dir/tests/lsp_fake_test.cpp.o"
+},
+{
+  "directory": "/Users/sa/projects/personal/py/build-mxlocal/source/projects/py_code",
+  "command": "/usr/bin/c++ -DPY_CODE_TEST_DIR=\\\"/Users/sa/projects/personal/py/source/projects/py_code/tests\\\" -DPY_CODE_TEST_PYTHON=\\\"/opt/homebrew/Frameworks/Python.framework/Versions/3.15/bin/python3.15\\\" -I/Users/sa/projects/personal/mx-code/cmake/../source/projects/mxcode/tests -I/Users/sa/projects/personal/py/source/projects/py_code -I/Users/sa/projects/personal/py/source/projects/py_code/../../thirdparty/nlohmann/include -I/Users/sa/projects/personal/mx-code/source/projects/mxcode/.. -I/Users/sa/projects/personal/mx-code/source/thirdparty/tree-sitter/lib/include -std=gnu++17 -arch arm64 -mmacosx-version-min=12.0 -o CMakeFiles/py_code_tests.dir/tests/lsp_framing_test.cpp.o -c /Users/sa/projects/personal/py/source/projects/py_code/tests/lsp_framing_test.cpp",
+  "file": "/Users/sa/projects/personal/py/source/projects/py_code/tests/lsp_framing_test.cpp",
+  "output": "source/projects/py_code/CMakeFiles/py_code_tests.dir/tests/lsp_framing_test.cpp.o"
+},
+{
+  "directory": "/Users/sa/projects/personal/py/build-mxlocal/source/projects/py_code",
+  "command": "/usr/bin/c++ -DPY_CODE_TEST_DIR=\\\"/Users/sa/projects/personal/py/source/projects/py_code/tests\\\" -DPY_CODE_TEST_PYTHON=\\\"/opt/homebrew/Frameworks/Python.framework/Versions/3.15/bin/python3.15\\\" -I/Users/sa/projects/personal/mx-code/cmake/../source/projects/mxcode/tests -I/Users/sa/projects/personal/py/source/projects/py_code -I/Users/sa/projects/personal/py/source/projects/py_code/../../thirdparty/nlohmann/include -I/Users/sa/projects/personal/mx-code/source/projects/mxcode/.. -I/Users/sa/projects/personal/mx-code/source/thirdparty/tree-sitter/lib/include -std=gnu++17 -arch arm64 -mmacosx-version-min=12.0 -o CMakeFiles/py_code_tests.dir/tests/lsp_position_test.cpp.o -c /Users/sa/projects/personal/py/source/projects/py_code/tests/lsp_position_test.cpp",
+  "file": "/Users/sa/projects/personal/py/source/projects/py_code/tests/lsp_position_test.cpp",
+  "output": "source/projects/py_code/CMakeFiles/py_code_tests.dir/tests/lsp_position_test.cpp.o"
+},
+{
+  "directory": "/Users/sa/projects/personal/py/build-mxlocal/source/projects/py_code",
+  "command": "/usr/bin/c++ -DPY_CODE_TEST_DIR=\\\"/Users/sa/projects/personal/py/source/projects/py_code/tests\\\" -DPY_CODE_TEST_PYTHON=\\\"/opt/homebrew/Frameworks/Python.framework/Versions/3.15/bin/python3.15\\\" -I/Users/sa/projects/personal/mx-code/cmake/../source/projects/mxcode/tests -I/Users/sa/projects/personal/py/source/projects/py_code -I/Users/sa/projects/personal/py/source/projects/py_code/../../thirdparty/nlohmann/include -I/Users/sa/projects/personal/mx-code/source/projects/mxcode/.. -I/Users/sa/projects/personal/mx-code/source/thirdparty/tree-sitter/lib/include -std=gnu++17 -arch arm64 -mmacosx-version-min=12.0 -o CMakeFiles/py_code_tests.dir/tests/python_env_test.cpp.o -c /Users/sa/projects/personal/py/source/projects/py_code/tests/python_env_test.cpp",
+  "file": "/Users/sa/projects/personal/py/source/projects/py_code/tests/python_env_test.cpp",
+  "output": "source/projects/py_code/CMakeFiles/py_code_tests.dir/tests/python_env_test.cpp.o"
+},
+{
+  "directory": "/Users/sa/projects/personal/py/build-mxlocal/source/projects/py_code",
+  "command": "/usr/bin/c++ -DPY_CODE_TEST_DIR=\\\"/Users/sa/projects/personal/py/source/projects/py_code/tests\\\" -DPY_CODE_TEST_PYTHON=\\\"/opt/homebrew/Frameworks/Python.framework/Versions/3.15/bin/python3.15\\\" -I/Users/sa/projects/personal/mx-code/cmake/../source/projects/mxcode/tests -I/Users/sa/projects/personal/py/source/projects/py_code -I/Users/sa/projects/personal/py/source/projects/py_code/../../thirdparty/nlohmann/include -I/Users/sa/projects/personal/mx-code/source/projects/mxcode/.. -I/Users/sa/projects/personal/mx-code/source/thirdparty/tree-sitter/lib/include -std=gnu++17 -arch arm64 -mmacosx-version-min=12.0 -o CMakeFiles/py_code_tests.dir/tests/syntax_test.cpp.o -c /Users/sa/projects/personal/py/source/projects/py_code/tests/syntax_test.cpp",
+  "file": "/Users/sa/projects/personal/py/source/projects/py_code/tests/syntax_test.cpp",
+  "output": "source/projects/py_code/CMakeFiles/py_code_tests.dir/tests/syntax_test.cpp.o"
+},
+{
+  "directory": "/Users/sa/projects/personal/py/build-mxlocal/source/projects/py_code",
+  "command": "/usr/bin/c++ -DPY_API_STUB=\\\"/Users/sa/projects/personal/py/source/projects/py_code/../py/api.pyi\\\" -I/Users/sa/projects/personal/mx-code/cmake/../source/projects/mxcode/tests -I/Users/sa/projects/personal/py/source/projects/py_code -I/Users/sa/projects/personal/py/source/projects/py_code/../../thirdparty/nlohmann/include -I/Users/sa/projects/personal/mx-code/source/projects/mxcode/.. -I/Users/sa/projects/personal/mx-code/source/thirdparty/tree-sitter/lib/include -std=gnu++17 -arch arm64 -mmacosx-version-min=12.0 -o CMakeFiles/py_code_lsp_integration.dir/tests/lsp_integration_test.cpp.o -c /Users/sa/projects/personal/py/source/projects/py_code/tests/lsp_integration_test.cpp",
+  "file": "/Users/sa/projects/personal/py/source/projects/py_code/tests/lsp_integration_test.cpp",
+  "output": "source/projects/py_code/CMakeFiles/py_code_lsp_integration.dir/tests/lsp_integration_test.cpp.o"
+},
+{
+  "directory": "/Users/sa/projects/personal/py/build-mxlocal/source/projects/py_repl",
+  "command": "/usr/bin/c++ -Dpy_repl_EXPORTS -I/Users/sa/projects/personal/py/source/projects/py_repl/../py -I/Users/sa/projects/personal/py/source/max-sdk-base/c74support/max-includes -I/Users/sa/projects/personal/mx-code/source/projects/mxcode/.. -I/Users/sa/projects/personal/mx-code/source/thirdparty/tree-sitter/lib/include -I/Users/sa/projects/personal/py/source/projects/py_code -I/Users/sa/projects/personal/py/source/projects/py_code/../../thirdparty/nlohmann/include -F/Users/sa/projects/personal/py/source/max-sdk-base/c74support/msp-includes -F/Users/sa/projects/personal/py/source/max-sdk-base/c74support/jit-includes -std=gnu++17 -arch arm64 -mmacosx-version-min=12.0 -fPIC -Wall -Wextra -Wno-unused-parameter -Wno-cast-function-type-mismatch -o CMakeFiles/py_repl.dir/py_repl.cpp.o -c /Users/sa/projects/personal/py/source/projects/py_repl/py_repl.cpp",
+  "file": "/Users/sa/projects/personal/py/source/projects/py_repl/py_repl.cpp",
+  "output": "source/projects/py_repl/CMakeFiles/py_repl.dir/py_repl.cpp.o"
+},
+{
+  "directory": "/Users/sa/projects/personal/py/build-mxlocal/source/projects/zedit",
+  "command": "/usr/bin/cc -Dzedit_EXPORTS -I/Users/sa/projects/personal/py/source/max-sdk-base/script/../c74support/max-includes -I/Users/sa/projects/personal/py/source/max-sdk-base/script/../c74support/msp-includes -I/Users/sa/projects/personal/py/source/max-sdk-base/script/../c74support/jit-includes -I/opt/homebrew/opt/python@3.15/Frameworks/Python.framework/Versions/3.15/include/python3.15 -F/Users/sa/projects/personal/py/source/max-sdk-base/c74support/msp-includes -F/Users/sa/projects/personal/py/source/max-sdk-base/c74support/jit-includes  -arch arm64 -mmacosx-version-min=10.11 -fPIC -Wno-unused-result -Wsign-compare -Wunreachable-code -Wall -g -fwrapv -O3 -o CMakeFiles/zedit.dir/mongoose.c.o -c /Users/sa/projects/personal/py/source/projects/zedit/mongoose.c",
+  "file": "/Users/sa/projects/personal/py/source/projects/zedit/mongoose.c",
+  "output": "source/projects/zedit/CMakeFiles/zedit.dir/mongoose.c.o"
+},
+{
+  "directory": "/Users/sa/projects/personal/py/build-mxlocal/source/projects/zedit",
+  "command": "/usr/bin/cc -Dzedit_EXPORTS -I/Users/sa/projects/personal/py/source/max-sdk-base/script/../c74support/max-includes -I/Users/sa/projects/personal/py/source/max-sdk-base/script/../c74support/msp-includes -I/Users/sa/projects/personal/py/source/max-sdk-base/script/../c74support/jit-includes -I/opt/homebrew/opt/python@3.15/Frameworks/Python.framework/Versions/3.15/include/python3.15 -F/Users/sa/projects/personal/py/source/max-sdk-base/c74support/msp-includes -F/Users/sa/projects/personal/py/source/max-sdk-base/c74support/jit-includes  -arch arm64 -mmacosx-version-min=10.11 -fPIC -Wno-unused-result -Wsign-compare -Wunreachable-code -Wall -g -fwrapv -O3 -o CMakeFiles/zedit.dir/zedit.c.o -c /Users/sa/projects/personal/py/source/projects/zedit/zedit.c",
+  "file": "/Users/sa/projects/personal/py/source/projects/zedit/zedit.c",
+  "output": "source/projects/zedit/CMakeFiles/zedit.dir/zedit.c.o"
+}
+]
