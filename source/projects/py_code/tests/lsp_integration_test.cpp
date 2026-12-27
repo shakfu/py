@@ -129,7 +129,8 @@ int main() {
 	CHECK(wait_for([] { return Process::running() == 0; }, 10));
 	doc.reset();
 	any.reset();
-	CHECK_EQ(Process::live(), 0);
+	/* A process thread lowers running() just before it releases its Process. */
+	CHECK(wait_for([] { return Process::live() == 0; }, 10));
 	std::printf("%s pylsp integration\n", test::failures() ? "FAIL" : "ok  ");
 	return test::failures();
 }
