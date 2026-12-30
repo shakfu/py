@@ -195,5 +195,8 @@ void ext_main(void *r) {
 	s.color_attrs[RoleType] = "classcolor";
 	s.color_attrs[RoleMeta] = "decoratorcolor";
 	s.color_attrs[RoleSpecial] = "selfcolor";
+	s.color_labels[RoleType] = "Class Color";
+	s.color_labels[RoleMeta] = "Decorator Color";
+	s.color_labels[RoleSpecial] = "Self Color";
 	register_class(s);
 }

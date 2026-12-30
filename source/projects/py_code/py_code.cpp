@@ -330,6 +330,8 @@ static t_max_err lsp_set(t_py_code *x, void *attr, long argc, t_atom *argv) {
 
 static void init(t_class *c) {
 	CLASS_ATTR_SYM(c, "lsp", 0, t_py_code, lsp);
+	CLASS_ATTR_LABEL(c, "lsp", 0, "Language Server");
+	CLASS_ATTR_CATEGORY(c, "lsp", 0, "Behavior");
 	CLASS_ATTR_ACCESSORS(c, "lsp", NULL, lsp_set);
 	CLASS_ATTR_DEFAULT_SAVE(c, "lsp", 0, "auto");
 }
@@ -351,6 +353,9 @@ void ext_main(void *r) {
 	s.color_attrs[RoleType] = "classcolor";
 	s.color_attrs[RoleMeta] = "decoratorcolor";
 	s.color_attrs[RoleSpecial] = "selfcolor";
+	s.color_labels[RoleType] = "Class Color";
+	s.color_labels[RoleMeta] = "Decorator Color";
+	s.color_labels[RoleSpecial] = "Self Color";
 	s_class = register_class(s);
 
 	s_qelem = (t_qelem *)qelem_new(nullptr, (method)lsp_wake);
