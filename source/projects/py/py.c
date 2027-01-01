@@ -39,11 +39,10 @@ static atomic_long py_global_obj_count = 0; // when 0 then free interpreter (ato
 static t_hashtab* py_global_registry = NULL; // global object lookups
 static t_systhread_mutex py_global_registry_mutex = NULL; // mutex for registry access
 
-static uintptr_t py_global_obj_ref = 0;
-static t_systhread_mutex py_global_obj_ref_mutex = NULL; // mutex for obj ref access
-
 // thread state of the initializing thread, detached so other threads can take the GIL
+#if PY_FINALIZE_ON_LAST_FREE
 static PyThreadState* py_main_tstate = NULL;
+#endif
 
 // active repl_run calls, on any object: a queued interrupt is dropped at 0
 static atomic_int py_repl_depth = 0;
@@ -140,6 +139,13 @@ static void py_end(py_scope* scope)
 /* api.schedule and api.Clock */
 #include "py_schedule.h"
 
+/* api.Buffer */
+#include "ext_buffer.h"
+#include "py_buffers.h"
+
+/* the reload message */
+#include "py_reload.h"
+
 static t_max_err py_max_execution_time_set(t_py* x, t_object* attr, long argc, t_atom* argv);
 static t_max_err py_fn_set(t_py* x, t_object* attr, long argc, t_atom* argv);
 static t_max_err py_onpreset_set(t_py* x, t_object* attr, long argc, t_atom* argv);
@@ -147,6 +153,8 @@ static t_max_err py_list(t_py* x, t_symbol* s, long argc, t_atom* argv);
 static int py_attr_assignment(t_py* x, const char* name, long argc, t_atom* argv);
 static void py_add_modules_path(t_py* x);
 static void py_preset(t_py* x);
+static void py_reload(t_py* x);
+static void py_quit(void* unused);
 static t_max_err py_notify(t_py* x, t_symbol* s, t_symbol* msg, void* sender, void* data);
 static void py_on_editor(t_py* x, long event, const char* text, const char* path);
 
@@ -185,6 +193,7 @@ void ext_main(void* module_ref)
     class_addmethod(c, (method)py_eval,       "eval",       A_GIMME,   0);
     class_addmethod(c, (method)py_exec,       "exec",       A_GIMME,   0);
     class_addmethod(c, (method)py_execfile,   "execfile",   A_DEFSYM,  0);
+    class_addmethod(c, (method)py_reload,     "reload",     A_NOTHING, 0);
 
     // caching python code handlers
     class_addmethod(c, (method)py_cache,       "cache",        A_GIMME,   0);
@@ -341,6 +350,7 @@ void ext_main(void* module_ref)
     class_register(CLASS_BOX, c);
 
     py_class = c;
+    quittask_install((method)py_quit, NULL);
 
 #if defined(INCLUDE_COMMONSYMS)
     common_symbols_init(); // otherwise will crash!
@@ -628,12 +638,16 @@ void py_init(t_py* x)
             return;
         }
         // held between messages, the GIL starves Python threads and deadlocks the scheduler
+#if PY_FINALIZE_ON_LAST_FREE
         py_main_tstate = PyEval_SaveThread();
+#else
+        PyEval_SaveThread(); // Python runs until Max quits: api and NumPy cannot start twice
+#endif
     }
 
     PyGILState_STATE gstate = PyGILState_Ensure();
-    if (py_sched_init() != MAX_ERR_NONE) {
-        py_error(x, "failed to create scheduler mutex");
+    if (py_sched_init() != MAX_ERR_NONE || py_buffers_init() != MAX_ERR_NONE) {
+        py_error(x, "failed to create a mutex");
         PyGILState_Release(gstate);
         return;
     }
@@ -672,20 +686,10 @@ void py_init(t_py* x)
             py_error(x, "failed to create global registry mutex");
             return;
         }
-        if (systhread_mutex_new(&py_global_obj_ref_mutex, SYSTHREAD_MUTEX_NORMAL) != MAX_ERR_NONE) {
-            py_error(x, "failed to create object reference mutex");
-            return;
-        }
         py_global_registry = hashtab_new(0);
         hashtab_flags(py_global_registry, OBJ_FLAG_REF);
     }
 
-    // set object ref which can be accessed from api module (thread-safe)
-    if (py_global_obj_ref_mutex) {
-        systhread_mutex_lock(py_global_obj_ref_mutex);
-        py_global_obj_ref = (uintptr_t)x;
-        systhread_mutex_unlock(py_global_obj_ref_mutex);
-    }
 }
 
 
@@ -720,19 +724,10 @@ void py_free(t_py* x)
     // python objects cleanup
     py_debug(x, "will be deleted");
 
-    // the api module must not reach this object through the global ref
-    if (py_global_obj_ref_mutex) {
-        systhread_mutex_lock(py_global_obj_ref_mutex);
-        if (py_global_obj_ref == (uintptr_t)x) {
-            py_global_obj_ref = 0;
-        }
-        systhread_mutex_unlock(py_global_obj_ref_mutex);
-    }
-
     // release the name so a new [py @name ...] can take it
     object_unregister(x);
     PyGILState_STATE gstate = PyGILState_Ensure();
-    // scripts can outlive x: stop their clocks and make their api.Outlet null
+    // scripts can outlive x: stop their clocks, make their api.Outlet null
     py_sched_release(x);
     if (x->python.outlet) {
         Py_XDECREF(PyObject_CallMethod(x->python.outlet, "_release", NULL));
@@ -747,6 +742,7 @@ void py_free(t_py* x)
     // destroy python cache: its entries hold Python references
     psc_destroy_instance(x->python.cache);
     x->python.cache = NULL;
+    py_buffers_release(x);
     PyGILState_Release(gstate);
 
     // decrement global object counter (atomic)
@@ -768,30 +764,20 @@ void py_free(t_py* x)
             py_global_registry_mutex = NULL;
         }
 
-        if (py_global_obj_ref_mutex) {
-            systhread_mutex_lock(py_global_obj_ref_mutex);
-            py_global_obj_ref = 0;
-            systhread_mutex_unlock(py_global_obj_ref_mutex);
-            systhread_mutex_free(py_global_obj_ref_mutex);
-            py_global_obj_ref_mutex = NULL;
-        }
-
         gstate = PyGILState_Ensure();
         py_watch_stop();
         PyGILState_Release(gstate);
 
-        // post("last py obj freed -> finalizing py mem / interpreter.");
-        // finalize only an interpreter py created; Py_FinalizeEx needs the GIL
+#if PY_FINALIZE_ON_LAST_FREE
+        // only an interpreter that py created
         if (py_main_tstate) {
             PyEval_RestoreThread(py_main_tstate);
             py_main_tstate = NULL;
-            if(Py_FinalizeEx()) { // returns 0 if successful, -1 if there were errors
+            if (Py_FinalizeEx()) {
                 error("py: failed to finalize Python interpreter");
-            } else {
-                post("done.");
             }
         }
-        // Py_Finalize(); // Py_FinalizeEx() without returned value
+#endif
     }
 }
 
@@ -1039,23 +1025,12 @@ void py_error(t_py* x, char* fmt, ...)
  */
 void py_init_builtins(t_py* x)
 {
-    PyObject* p_name = NULL;
     PyObject* builtins = NULL;
     PyObject* p_code_obj = NULL;
     int err = -1;
 
-    p_name = PyUnicode_FromString(x->obj.name->s_name);
-    if (p_name == NULL) {
-        goto error;
-    }
-
     builtins = PyEval_GetBuiltins(); // borrowed, deprecated since 3.13: use PyEval_GetFrameBuiltins (new ref)
     if (builtins == NULL) {
-        goto error;
-    }
-
-    err = PyDict_SetItemString(builtins, "PY_OBJ_NAME", p_name);
-    if (err == -1) {
         goto error;
     }
 
@@ -1072,13 +1047,11 @@ void py_init_builtins(t_py* x)
         goto error;
     }
 
-    Py_XDECREF(p_name);
     Py_XDECREF(p_code_obj);
     return;
 
 error:
     py_handle_error(x, "failed to initialize Python builtins");
-    Py_XDECREF(p_name);
 }
 
 
@@ -1103,29 +1076,6 @@ t_hashtab* py_get_global_registry(void)
         registry = NULL;
     }
     return registry;
-}
-
-/**
- * @brief      Return a ref the t_py *x pointer via the global_ref
- *
- * @return     unitptr ref to the object struct
- *
- * This is only used in the api module
- */
-uintptr_t py_get_object_ref(void)
-{
-    uintptr_t ref = 0;
-    if (py_global_obj_ref_mutex) {
-        systhread_mutex_lock(py_global_obj_ref_mutex);
-        ref = py_global_obj_ref;
-        systhread_mutex_unlock(py_global_obj_ref_mutex);
-    } else {
-        // Mutex not initialized - this should only happen during shutdown
-        // Return 0 to indicate no valid object reference
-        error("py_get_object_ref: mutex not initialized, reference unavailable");
-        ref = 0;
-    }
-    return ref;
 }
 
 /* For the api module, with the GIL. */
@@ -2364,6 +2314,56 @@ error:
     py_end(&scope);
     py_bang_failure(x);
     return MAX_ERR_GENERIC;
+}
+
+/**
+ * @brief Run the user's imported .py files again: py_reload.h
+ *
+ * @param x pointer to object struct
+ */
+static void py_reload(t_py* x)
+{
+    py_scope scope;
+    py_begin(x, &scope);
+
+    PyObject* names = NULL;
+    PyObject* globals = PyDict_New();
+    if (globals && PyDict_SetItemString(globals, "__builtins__", PyEval_GetBuiltins()) == 0) {
+        PyObject* res = PyRun_String(PY_RELOAD_CODE, Py_file_input, globals, globals);
+        Py_XDECREF(res);
+        if (res) {
+            names = PyObject_CallNoArgs(PyDict_GetItemString(globals, "reload"));
+        }
+    }
+    const char* text = names ? PyUnicode_AsUTF8(names) : NULL;
+    if (text) {
+        object_post((t_object*)x, "reloaded: %s", *text ? text : "no modules");
+    } else {
+        py_handle_error(x, "reload failed");
+    }
+    Py_XDECREF(names);
+    Py_XDECREF(globals);
+    py_end(&scope);
+    if (text) {
+        py_bang_success(x);
+    } else {
+        py_bang_failure(x);
+    }
+}
+
+/* Max quits: run the atexit handlers, which Py_FinalizeEx would have run. */
+static void py_quit(void* unused)
+{
+    if (!Py_IsInitialized()) {
+        return;
+    }
+    PyGILState_STATE gstate = PyGILState_Ensure();
+    PyObject* atexit = PyImport_ImportModule("atexit");
+    PyObject* res = atexit ? PyObject_CallMethod(atexit, "_run_exitfuncs", NULL) : NULL;
+    Py_XDECREF(res);
+    Py_XDECREF(atexit);
+    PyErr_Clear();
+    PyGILState_Release(gstate);
 }
 
 /**
@@ -3979,6 +3979,7 @@ static void py_on_editor(t_py* x, long event, const char* text, const char* path
 static t_max_err py_notify(t_py* x, t_symbol* s, t_symbol* msg, void* sender, void* data)
 {
     editor_notify(&x->editor.window, msg, sender, data);
+    py_buffers_notify(x, s, msg, sender, data);
     return MAX_ERR_NONE;
 }
 
@@ -4198,7 +4199,7 @@ static int py_repl_sink_ok(py_repl_sink* sink)
 /**
  * @brief Return the _py_repl_support module, executing the embedded source on first use.
  *
- * Kept in sys.modules, so a new interpreter after Py_FinalizeEx rebuilds it. Needs the GIL.
+ * Kept in sys.modules. Needs the GIL.
  *
  * @return borrowed reference, or NULL with an exception set
  */

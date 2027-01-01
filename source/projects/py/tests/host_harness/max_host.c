@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "max_host.h"
+#include "ext_buffer.h"
 #include "ext_dictobj.h"
 #include "ext_path.h"
 #include "ext_sysfile.h"
@@ -221,11 +222,24 @@ t_max_err jbox_set_varname(t_object* b, t_symbol* s) { return 0; }
 t_hashtab* hashtab_new(long n) { return calloc(1, 64); }
 void hashtab_flags(t_hashtab* x, long f) {}
 t_max_err hashtab_chuck(t_hashtab* x) { free(x); return 0; }
+/* a hashtab holds one entry: the patcher has one named box */
+t_max_err hashtab_clear(t_hashtab* x) { memset(x, 0, 64); return 0; }
+t_max_err hashtab_store(t_hashtab* x, t_symbol* k, t_object* v) { ((void**)x)[0] = k; ((void**)x)[1] = v; return 0; }
+t_max_err hashtab_lookup(t_hashtab* x, t_symbol* k, t_object** v) { *v = ((void**)x)[0] == k ? ((void**)x)[1] : NULL; return *v ? 0 : MAX_ERR_GENERIC; }
+const char* host_scripting_name = "";
+t_symbol* jbox_get_varname(t_object* b) { return gensym(host_scripting_name); }
+t_object* jbox_get_object(t_object* b) { return b; }
+t_object* jbox_get_patcher(t_object* b) { return (t_object*)&fake_patcher; }
+t_symbol* jbox_get_id(t_object* b) { return gensym("obj-1"); }
+t_max_err jbox_get_patching_rect(t_object* b, t_rect* r) { memset(r, 0, sizeof *r); return 0; }
+t_symbol* jpatcher_get_name(t_object* p) { return gensym("patcher"); }
 t_string* string_new(C74_CONST char* s) { char* p = calloc(1, 4096); strcpy(p, s); return (t_string*)p; }
 void string_append(t_string* x, C74_CONST char* s) { strcat((char*)x, s); }
 const char* string_getptr(t_string* x) { return (const char*)x; }
 
 void post(C74_CONST char* f, ...) {}
+void (*host_quit)(void*);
+void quittask_install(method m, void* a) { host_quit = (void (*)(void*))m; }
 void object_post(t_object* x, C74_CONST char* f, ...) {}
 #define LOG_ERROR(f) { char line[4096]; va_list va; va_start(va, f); vsnprintf(line, sizeof line, f, va); va_end(va); append(host_errors, sizeof host_errors, "%s\n", line); }
 void error(C74_CONST char* f, ...) LOG_ERROR(f)
@@ -389,6 +403,7 @@ int host_window_open(void) { return window_open; }
 
 void* object_method_imp(void* x, void* sym, void* p1, void* p2, void* p3, void* p4, void* p5, void* p6, void* p7, void* p8)
 {
+    if (x == &fake_patcher && sym == gensym("iterate")) { ((long (*)(void*, void*))p1)(p2, &fake_box); return NULL; }
     const char* name = ((t_symbol*)sym)->s_name;
     for (int i = 0; i < attr_count; i++)
         if (attrs[i] == x) {
@@ -423,6 +438,7 @@ void host_window_close(const char* text, int modified)
     notify(window_owner, "free", &fake_window, NULL);
 }
 
+static void buffer_ref_forget(void* r);
 t_max_err object_free(void* x)
 {
     const char* cls;
@@ -430,9 +446,71 @@ t_max_err object_free(void* x)
     if (x == &fake_window) { window_open = 0; return 0; }
     cls = object_classname(x)->s_name;
     if (!strcmp(cls, "clock")) { clock_remove(x); return 0; }
+    if (!strcmp(cls, "buffer_ref")) buffer_ref_forget(x);
     if (!strcmp(cls, "py")) ((void (*)(void*))py_destroy)(x);
     object_forget(x);
     free(x);
+    return 0;
+}
+
+/* ---- buffer~ ---- */
+
+typedef struct { t_symbol* name; long frames, locks; float* samples; } fake_buffer;
+struct _buffer_ref { void* owner; t_symbol* name; fake_buffer* obj; };
+static fake_buffer* buffers[8];
+static t_buffer_ref* buffer_refs[64];
+long host_buffer_locks, host_buffer_refs, host_buffer_locked_frees;
+
+static fake_buffer* buffer_find(t_symbol* name) { for (int i = 0; i < 8; i++) if (buffers[i] && buffers[i]->name == name) return buffers[i]; return NULL; }
+/* tell the owner of each ref to this name: a freed owner or ref is a use after free */
+static void buffer_tell(fake_buffer* b, const char* msg)
+{
+    for (int i = 0; i < 64; i++) if (buffer_refs[i] && buffer_refs[i]->name == b->name) notify(buffer_refs[i]->owner, msg, b, NULL);
+}
+void host_buffer_new(const char* name, long frames)
+{
+    fake_buffer* b = calloc(1, sizeof *b);
+    *b = (fake_buffer){gensym(name), frames, 0, calloc(frames, sizeof(float))};
+    for (int i = 0; i < 8; i++) if (!buffers[i]) { buffers[i] = b; break; }
+    buffer_tell(b, "globalsymbol_binding");
+}
+void host_buffer_delete(const char* name)
+{
+    fake_buffer* b = buffer_find(gensym(name));
+    buffer_tell(b, "globalsymbol_unbinding");
+    for (int i = 0; i < 8; i++) if (buffers[i] == b) buffers[i] = NULL;
+    if (b->locks) host_buffer_locked_frees++;
+    free(b->samples); free(b);
+}
+t_buffer_ref* buffer_ref_new(t_object* x, t_symbol* name)
+{
+    t_buffer_ref* r = calloc(1, sizeof *r);
+    *r = (t_buffer_ref){x, name, buffer_find(name)};
+    object_know(r, "buffer_ref"); host_buffer_refs++;
+    for (int i = 0; i < 64; i++) if (!buffer_refs[i]) { buffer_refs[i] = r; break; }
+    return r;
+}
+static void buffer_ref_forget(void* r) { host_buffer_refs--; for (int i = 0; i < 64; i++) if (buffer_refs[i] == r) buffer_refs[i] = NULL; }
+void buffer_ref_set(t_buffer_ref* r, t_symbol* name) { if (r->name != name) { r->name = name; r->obj = buffer_find(name); } }
+t_buffer_obj* buffer_ref_getobject(t_buffer_ref* r) { return (t_buffer_obj*)r->obj; }
+t_max_err buffer_ref_notify(t_buffer_ref* r, t_symbol* s, t_symbol* msg, void* sender, void* data)
+{
+    if (msg == gensym("globalsymbol_unbinding") && sender == r->obj) r->obj = NULL;
+    // as in Max: a ref that lost its buffer~ does not find a new one of that name
+    return 0;
+}
+t_atom_long buffer_getframecount(t_buffer_obj* b) { return ((fake_buffer*)b)->frames; }
+t_atom_long buffer_getchannelcount(t_buffer_obj* b) { return 1; }
+float* buffer_locksamples(t_buffer_obj* b) { ((fake_buffer*)b)->locks++; host_buffer_locks++; return ((fake_buffer*)b)->samples; }
+void buffer_unlocksamples(t_buffer_obj* b) { ((fake_buffer*)b)->locks--; host_buffer_locks--; }
+t_max_err buffer_edit_begin(t_buffer_obj* b) { return 0; }
+t_max_err buffer_edit_end(t_buffer_obj* b, long valid) { return 0; }
+t_max_err buffer_setdirty(t_buffer_obj* b) { return ((fake_buffer*)b)->frames < 0; }
+t_max_err object_method_typed(void* x, t_symbol* s, long ac, t_atom* av, t_atom* rv)
+{
+    fake_buffer* b = x;
+    if (s == gensym("sizeinsamps")) { b->frames = atom_getlong(av); b->samples = realloc(b->samples, b->frames * sizeof(float)); }
+    if (s == gensym("name") && atom_getsym(av) != b->name) { buffer_tell(b, "globalsymbol_unbinding"); b->name = atom_getsym(av); buffer_tell(b, "globalsymbol_binding"); }
     return 0;
 }
 
@@ -446,10 +524,10 @@ void* host_create(const char* args)
 void host_delete(void* x) { object_free(x); }
 static void send(void* x, const char* message, long ac, t_atom* av)
 {
-    static const char* plain[] = {"bang", "run", "preset", "dblclick", "clear_cache"};
+    static const char* plain[] = {"bang", "run", "preset", "dblclick", "clear_cache", "reload"};
     static const char* symbol[] = {"import", "execfile", "read", "load", "set_function", "cachefile"};
     method fn = find_method(message);
-    for (int i = 0; i < 5; i++) if (!strcmp(message, plain[i])) { ((void (*)(void*))fn)(x); return; }
+    for (int i = 0; i < 6; i++) if (!strcmp(message, plain[i])) { ((void (*)(void*))fn)(x); return; }
     for (int i = 0; i < 6; i++) if (!strcmp(message, symbol[i])) { ((void (*)(void*, t_symbol*))fn)(x, ac ? atom_getsym(av) : gensym("")); return; }
     if (!strcmp(message, "int")) { ((void (*)(void*, long))fn)(x, atom_getlong(av)); return; }
     if (!strcmp(message, "float")) { ((void (*)(void*, double))fn)(x, atom_getfloat(av)); return; }

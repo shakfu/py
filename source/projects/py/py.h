@@ -107,7 +107,6 @@ PyObject* py_safe_run_string(t_py* x, const char* code, int mode);
 /* api module helpers */
 
 t_hashtab* py_get_global_registry(void);
-uintptr_t py_get_object_ref(void);
 t_py* py_running_object(void);
 PyObject* py_get_outlet_object(t_py* x);
 void py_set_outlet_object(t_py* x, PyObject* outlet);
@@ -122,6 +121,16 @@ struct py_clock* py_clock_new(t_py* x, PyObject* obj);
 void py_clock_free(struct py_clock* c);
 int py_clock_delay(struct py_clock* c, double ms);
 void py_clock_unset(struct py_clock* c);
+
+/* api.Buffer: py_buffers.h */
+struct py_buffer;
+struct py_buffer* py_buffer_new(t_py* x, t_symbol* name);
+void py_buffer_free(struct py_buffer* b);
+int py_buffer_owned(struct py_buffer* b);
+t_object* py_buffer_get(struct py_buffer* b);
+float* py_buffer_lock(struct py_buffer* b, t_object* obj, int view, long* epoch);
+void py_buffer_unlock(struct py_buffer* b, int view, long epoch);
+void py_buffer_set(struct py_buffer* b, t_symbol* name);
 
 /*--------------------------------------------------------------------------*/
 /* Path helpers */

@@ -25,7 +25,7 @@ Extension Classes:
 - ITM: wrapper for Max ITM objects (tempo-based scheduling and transport)
 - TimeObject: wrapper for Max time objects (high-level tempo-based scheduling)
 - PyExternal: wrapper for the `py` external
-- PyMxObject: Alternative `py` external extension type (obj pointer retrieved via uintptr_t)
+- PyMxObject: same as PyExternal
 - Clock: wrapper for a clock object
 - TimeObject: wrapper for a timeobject
 - ITM: wrapper for an itm object
@@ -365,16 +365,34 @@ class Atom:
 
 
 class Buffer:
-    """A wrapper class for a Max buffer~ object"""
+    """A wrapper class for a Max buffer~ object
+
+    It refers to the buffer~ by name. Without a buffer~ of that name its methods
+    raise ValueError; they work again when there is one. They raise RuntimeError
+    after the `py` object that created the Buffer is deleted.
+
+    To keep samples, copy them:
+
+        a = numpy.array(buf)
+        buf.set_samples(a.ravel())    # float32, interleaved
+
+    A view, such as numpy.asarray(buf) or memoryview(buf), edits the buffer~ in
+    place. Use it only briefly, as in `with memoryview(buf) as v:`. Python cannot
+    revoke it: after the buffer~ or the `py` object is deleted, its use can crash
+    Max. The console shows an error if a view was in use then.
+    """
     name: str
     def __init__(self, name: str, filename: str, duration: int = ..., channels: int = ...):
         """Create a buffer from scratch given name and file to load"""
         ...
     def __repr__(self) -> str: ...
+    def exists(self) -> bool:
+        """Whether the buffer~ exists, and the `py` object that created this Buffer."""
+        ...
     def __getbuffer__(self, buffer: Any, flags: int): ...
     def __releasebuffer__(self, buffer: Any): ...
     def refresh(self):
-        """reset buffer object from ref"""
+        """Does nothing: each method looks the buffer~ up. Kept for compatibility."""
         ...
     def change(self, msg: str, *args) -> bool:
         """generic structural change method
@@ -2660,7 +2678,7 @@ class PyExternal:
         """Scan patcher for named objects."""
         ...
     def lookup(self, name: str) -> bool:
-        """Lookup a variable name in the object registry."""
+        """Whether the patcher, with its subpatchers, has an object with this scripting name."""
         ...
     def get_patcher(self) -> Patcher:
         """Get the containing patcher."""
@@ -2690,12 +2708,8 @@ class PyExternal:
         ...
 
 
-class PyMxObject:
-    """Alternative external extension type (obj pointer retrieved via uintptr_t)."""
-    def __repr__(self) -> str: ...
-    def bang(self):
-        """send a bang"""
-        ...
+class PyMxObject(PyExternal):
+    """Same as PyExternal."""
 
 
 def test_ref():
@@ -4220,7 +4234,7 @@ def send(name, *args):
 
 
 def lookup(name):
-    """Lookup a variable name in the object registry."""
+    """Whether the patcher has an object with this scripting name."""
     ...
 
 

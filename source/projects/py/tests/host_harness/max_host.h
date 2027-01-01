@@ -12,6 +12,7 @@ extern char host_errors[65536]; // object_error() and error()
 extern char host_preset[4096];  // what preset_store() received
 extern char host_root[1024];    // folder with py.mxo
 extern char host_dialog[1024];  // the file that open_dialog() returns, or ""
+extern void (*host_quit)(void*); // what Max calls when it quits
 extern double host_now;         // scheduler time in ms
 extern int host_has_py_code;    // 0: [py_code] is missing
 extern void (*host_on_output)(void* outlet);
@@ -25,6 +26,11 @@ void host_attr(void* x, const char* name, const char* args);
 void host_run(double until, int overdrive);
 void host_scheduler(double until); // clocks only, on another thread
 void host_qelems(void);
+void host_buffer_new(const char* name, long frames); // a mono buffer~
+void host_buffer_delete(const char* name);
+extern long host_buffer_locks, host_buffer_refs;     // not released yet
+extern long host_buffer_locked_frees;                // buffer~ freed while locked
+extern const char* host_scripting_name; // of the one named box in the patcher
 long host_clock_count(void);
 
 // The editor window.

@@ -130,6 +130,14 @@
 			</description>
 		</method>
 
+		<method name="reload">
+			<arglist/>
+			<digest>Runs the imported python files again</digest>
+			<description>
+				Use it after editing a module. It applies to all <o>py</o> objects, and skips Python's own modules and installed packages.
+			</description>
+		</method>
+
 		<method name="assign">
 			<arglist>
 				<arg name="varname" optional="0" type="symbol" />

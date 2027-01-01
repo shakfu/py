@@ -2,6 +2,7 @@
 
 from cpython.ref cimport PyObject
 cimport api_max as mx
+cimport api_msp as mp
 
 from libc.stdint cimport uintptr_t
 
@@ -51,7 +52,6 @@ cdef extern from "py.h":
     # api module helpers 
 
     mx.t_hashtab* py_get_global_registry()
-    uintptr_t py_get_object_ref()
     t_py* py_running_object()
     PyObject* py_get_outlet_object(t_py* x)
     void py_set_outlet_object(t_py* x, PyObject* outlet)
@@ -67,6 +67,18 @@ cdef extern from "py.h":
     void py_clock_free(py_clock* c)
     int py_clock_delay(py_clock* c, double ms)
     void py_clock_unset(py_clock* c)
+
+    # api.Buffer
+
+    cdef struct py_buffer:
+        pass
+    py_buffer* py_buffer_new(t_py* x, mx.t_symbol* name)
+    void py_buffer_free(py_buffer* b)
+    bint py_buffer_owned(py_buffer* b)
+    mp.t_buffer_obj* py_buffer_get(py_buffer* b)
+    float* py_buffer_lock(py_buffer* b, mp.t_buffer_obj* obj, int view, long* epoch) nogil
+    void py_buffer_unlock(py_buffer* b, int view, long epoch) nogil
+    void py_buffer_set(py_buffer* b, mx.t_symbol* name)
 
     # Path helpers
 

@@ -114,4 +114,10 @@ add_test(NAME py_host_harness
 	COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tests/host_harness/run.sh ${CMAKE_CURRENT_BINARY_DIR}/host_harness)
 set_tests_properties(py_host_harness PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
 
+# The same with the leak-check option of py_config.h
+add_test(NAME py_host_harness_finalize
+	COMMAND ${CMAKE_COMMAND} -E env CFLAGS=-DPY_FINALIZE_ON_LAST_FREE=1
+		sh ${CMAKE_CURRENT_SOURCE_DIR}/tests/host_harness/run.sh ${CMAKE_CURRENT_BINARY_DIR}/host_harness_finalize)
+set_tests_properties(py_host_harness_finalize PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+
 include(${CMAKE_CURRENT_SOURCE_DIR}/../../max-sdk-base/script/max-posttarget.cmake)

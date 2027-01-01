@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Added `@fn`, which calls a function with incoming numbers and lists of numbers. It looks the name up in the namespace at each call; the cached function that `set_function` selects keeps its first definition. It is not named `@call`, as in pktpy, because `call` is already a message. Without `@fn`, a list of numbers now goes to the active cached function, as ints and floats do; it was run as code, which failed with a syntax error.
 
+- Added `reload`, which runs the user's imported `.py` files again, for all `py` objects. It imports them again into the same module objects, over calling `importlib.reload` on each, because a module that uses `from b import f` keeps the old `f` if `b` is reloaded after it. It skips `.pyc` files: one matches by second and size, so a quick edit could load old code.
+
+- Added the build option `PY_FINALIZE_ON_LAST_FREE` (default 0), which finalizes Python with the last `py` object, for leak checks.
+
 - Added `@onpreset` and `api.preset_store`, which save an object's state in `[preset]`.
 
 - Added `tests/host_harness`, which runs the real `py.c` and `api.c` in a fake Max.
@@ -35,9 +39,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Double-click now opens a window with a `py_code` box, with Save, Load, Revert and Run buttons. `jed` has no Python highlighting; it still opens when `py_code` is missing. Save writes the file the text came from, and `@file` is read when the editor first opens. `py_editor_abi.h` declares the interface.
 
-- Changed `api` calls from an imported module to act on the `py` object whose code is running, over the newest instance. Python threads still get the newest.
+- Changed `api` calls from an imported module to act on the `py` object whose code is running, over the newest instance. In a Python thread of such a module there is none, and the call now raises `RuntimeError`, over sending from an object that may be the wrong one. Save an `Outlet` from `get_outlet()` for the thread, or start it with a function of the `py` object.
+
+- Added `Buffer.exists()`. `Buffer.rename` and `Buffer.change_reference` now update `Buffer.name`. `Buffer.refresh` does nothing now.
+
+- Changed `api.lookup` to scan the patcher first and to return its result. It read the last scan, which another `py` object in another patcher could have made.
 
 - Changed every `buildpy.py` `*_mid` configuration to one module set: `_ssl`, `_hashlib`, `_ctypes`, `_bz2`, `_lzma`, `_sqlite3`, `_scproxy`, `zlib` and `binascii` are built into Python, and `_decimal` is left out. Before, `shared-ext` and the framework variants had no `ssl` or `hashlib`, `static-ext` and `shared-ext` had no `ctypes`, and the framework variants loaded seven of these from `lib-dynload`. Built in, one OpenSSL copy serves both modules. `framework-ext` also leaves the C headers out of the bundle: 14.0 MB, down from 17.0 MB. Built-in `_ctypes` uses configure's flags for the SDK's libffi, written as `-DNAME`, because `makesetup` reads any `Setup` line containing `=` as a Make variable.
+
+- Removed `PY_OBJ_NAME` from `builtins`. All `py` objects share `builtins`, so it held the name of the last one created.
 
 - Changed success bangs: each message now bangs once. Calls previously banged up to three times, and also banged success after failed output. `sched` also accepts a delay of 0.
 
@@ -48,6 +58,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Raised the `eval` input limit from 1024 characters to `PY_MAX_CODE_LENGTH` (65536), the `exec` limit, so long expressions from `py_code` are accepted.
 
 ### Fixed
+
+- Fixed `api.PyExternal` and `api.PyMxObject` using freed memory after their `py` object was deleted, for example when an imported module saved one. They now raise `RuntimeError`. Each use checks Max's registry for the object, over a list in `api` of wrappers to clear.
+
+- Fixed `api.Buffer` using freed memory after its `buffer~` was deleted or replaced, or after its `py` object was deleted. `py` did not pass `buffer~` notifications to the references, and freed none of them with the object. `Buffer` now looks the `buffer~` up at each use, over caching its pointer, so it also finds a new `buffer~` of the same name; without one it raises `ValueError`. Locks that a view such as `numpy.asarray(buf)` holds are released before the `buffer~` goes. Python cannot revoke the view, so the console shows an error if one was in use; `numpy.array(buf)` makes a copy that is safe to keep. Ported from pktpy.
+
+- Fixed `api` and NumPy failing in a new `py` object after the last one was deleted (`module 'api' has no attribute 'PyExternal'`, `cannot load module more than once per process`). `py` finalized Python with its last object, and neither module can start twice in a process. Another external using the same Python, such as `zedit`, could also hang. Python now runs until Max quits, when `atexit` handlers run. Finalizing at quit could hang Max if another external then called Python. Deleting the last `py` therefore no longer reloads edited modules; send `reload`.
 
 - Fixed `@max_execution_time`, which nothing read. A watchdog thread now raises `CodeTimeout` in code past the limit. The `BALANCED` preset now defaults to 0 (no limit), over 5000, because a limit also stops long imports; `PERMISSIVE`, the preset in use, already did. A patch that saved another value now gets that limit.
 

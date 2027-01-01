@@ -105,6 +105,7 @@ make        # Build externals
 | `eval <expr>` | Evaluate Python expression | `eval 2 + 2` |
 | `exec <stmt>` | Execute Python statement | `exec x = [1,2,3]` |
 | `execfile <path>` | Execute Python file | `execfile script.py` |
+| `reload` | Run your imported `.py` files again after an edit | `reload` |
 | `import <module>` | Import Python module | `import math` |
 | `call <func> <args>` | Call Python function | `call len x` |
 | `pipe <data> <funcs>` | Pipe data through functions | `pipe 5 abs str len` |
@@ -391,6 +392,25 @@ def process_buffer(name: str, sample_file: str) -> np.array:
 - `Dictionary` - Max dictionary objects
 - `Database` - Max database functionality
 
+### Samples of a buffer~
+
+To keep samples, copy them. A copy stays valid whatever happens to the `buffer~`:
+
+```python
+a = np.array(buf)           # float32; (frames, channels) if there are several channels
+a *= 0.5
+buf.set_samples(a.ravel())
+```
+
+`np.asarray(buf)` and `memoryview(buf)` are views, which edit the `buffer~` in place. Use them only briefly:
+
+```python
+with memoryview(buf) as v:  # 1 channel
+    v[:] = samples
+```
+
+Do not use a view after its `buffer~` or `py` object is deleted: it can crash Max. The console shows an error if a view was in use then.
+
 ### Scripting Max with Python
 
 **Inter-object Communication:**
@@ -565,9 +585,9 @@ make test-shared-pkg      # Test specific variant
 
 **Python Module Reload Problems:**
 
-- **Symptom:** `SystemError` when reimporting NumPy or other C extensions
-- **Cause:** Known Python bug with C extension unloading
-- **Solution:** Restart Max between patches that use the same C extensions
+- **Symptom:** An edited module still runs its old code
+- **Cause:** Python imports a module once, and runs until Max quits, even without a `py` object
+- **Solution:** Send `reload`. It runs every imported `.py` file again, for all `py` objects, except those of Python, `site-packages` and `py.mxo`. Names taken with `from module import name` in a `py` object keep the old value until you import them again. Results of cached functions need `clear_cache`. Compiled modules need a Max restart.
 
 **Standalone Build Issues:**
 
@@ -698,8 +718,6 @@ py-js/
    - Test standalone deployment scenarios
 
 3. **Known Limitations:**
-   - API module requires Max restart between sessions
-   - NumPy reload issues in same Max session
    - Windows builds still experimental
 
 ### Architecture Details

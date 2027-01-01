@@ -332,6 +332,16 @@ static const char* PY_UNSAFE_MODULES[] = {
 #endif
 
 /**
+ * @brief Finalize Python when the last py object is deleted: for leak checks only
+ *
+ * Python then starts again with the next object, in which api and NumPy fail.
+ * Another external that uses the same Python, such as zedit, can hang Max.
+ */
+#ifndef PY_FINALIZE_ON_LAST_FREE
+#define PY_FINALIZE_ON_LAST_FREE 0
+#endif
+
+/**
  * @brief Enable reference counting debugging
  *
  * When enabled (1), Python object reference counts are logged for debugging.

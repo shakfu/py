@@ -23,7 +23,7 @@ Extension Classes:
 - ITM: wrapper for Max ITM objects (tempo-based scheduling and transport)
 - TimeObject: wrapper for Max time objects (high-level tempo-based scheduling)
 - PyExternal: wrapper for the `py` external
-- PyMxObject: Alternative `py` external extension type (obj pointer retrieved via uintptr_t)
+- PyMxObject: same as PyExternal
 - Clock: wrapper for a clock object
 - TimeObject: wrapper for a timeobject
 - ITM: wrapper for an itm object
@@ -148,7 +148,7 @@ cdef px.t_py* caller_py_object() except NULL:
 
     Each py object runs in a module named after its registered name. Code in a
     separately imported module has no such link, so it gets the object whose message
-    or Clock led to it. A Python thread has none: there it is the newest object.
+    or Clock led to it. In a Python thread it has neither: that is an error.
     """
     cdef PyObject* frame_globals = PyEval_GetGlobals() # borrowed
     cdef mx.t_object* obj = NULL
@@ -160,11 +160,8 @@ cdef px.t_py* caller_py_object() except NULL:
             if obj is not NULL and mx.object_classname(obj) == mx.gensym("py"):
                 return <px.t_py*>obj
     x = px.py_running_object()
-    if x is not NULL:
-        return x
-    x = <px.t_py*>px.py_get_object_ref()
     if x is NULL:
-        raise RuntimeError("no py object is available")
+        raise RuntimeError("no py object is running this code: in a thread, use an Outlet saved earlier")
     return x
 
 
@@ -1227,12 +1224,26 @@ cdef class Atom:
 # api.Buffer
 
 cdef class Buffer:
-    """A wrapper class for a Max buffer~ object"""
+    """A wrapper class for a Max buffer~ object
+
+    It refers to the buffer~ by name. Without a buffer~ of that name its methods
+    raise ValueError; they work again when there is one. They raise RuntimeError
+    after the `py` object that created the Buffer is deleted.
+
+    To keep samples, copy them:
+
+        a = numpy.array(buf)
+        buf.set_samples(a.ravel())    # float32, interleaved
+
+    A view, such as numpy.asarray(buf) or memoryview(buf), edits the buffer~ in
+    place. Use it only briefly, as in `with memoryview(buf) as v:`. Python cannot
+    revoke it: after the buffer~ or the `py` object is deleted, its use can crash
+    Max. The console shows an error if a view was in use then.
+    """
 
     cdef public str name
-    cdef mp.t_buffer_obj *obj
-    cdef mp.t_buffer_ref *ref
-    cdef int lock_count # buffer_locksamples calls awaiting an unlock
+    cdef px.py_buffer *buf
+    cdef long epoch # of the last lock
     cdef float* samples
     cdef float[:] s_buffer # cython memoryview
     cdef Py_ssize_t[2] shape    # support up to 2D (frames, channels)
@@ -1241,19 +1252,37 @@ cdef class Buffer:
 
     def __cinit__(self):
         self.name = None
-        self.obj = NULL
-        self.ref = NULL
+        self.buf = NULL
         self.samples = NULL
-        self.lock_count = 0
+        self.epoch = 0
 
     def __dealloc__(self):
-        while self.lock_count > 0:
-            mp.buffer_unlocksamples(self.obj)
-            self.lock_count -= 1
-        # De-allocate if not null
-        if self.ref is not NULL:
-            mx.object_free(self.ref)
-            self.ref = NULL
+        if self.buf is not NULL:
+            px.py_buffer_free(self.buf)
+            self.buf = NULL
+
+    cdef bind(self, px.t_py* x, str name):
+        """Refer to the buffer~ with this name."""
+        if self.buf is not NULL:
+            px.py_buffer_free(self.buf)
+        self.buf = px.py_buffer_new(x, str_to_sym(name))
+        if self.buf is NULL:
+            raise MemoryError("could not create a buffer~ reference")
+        self.name = name
+
+    cdef int check(self) except -1:
+        """Raise an error if the owner is deleted."""
+        if self.buf is NULL or not px.py_buffer_owned(self.buf):
+            raise RuntimeError(f"Buffer '{self.name}': its py object was deleted")
+        return 0
+
+    cdef mp.t_buffer_obj* get(self) except NULL:
+        """Return the buffer~. Look it up at each use: Max can delete or replace it."""
+        self.check()
+        cdef mp.t_buffer_obj* obj = px.py_buffer_get(self.buf)
+        if obj is NULL:
+            raise ValueError(f"no buffer~ named '{self.name}'")
+        return obj
 
     def __init__(self, str name, str filename, int duration = -1, int channels = 1):
         """Create a buffer from scratch given name and file to load"""
@@ -1263,23 +1292,28 @@ cdef class Buffer:
         mx.atom_setsym(argv+1, str_to_sym(filename))
         mx.atom_setlong(argv+2, duration)
         mx.atom_setlong(argv+3, channels)
-        self.obj = <mx.t_object*>mx.object_new_typed(
-            mx.CLASS_BOX, mx.gensym("buffer~"), argc, argv)
-        if self.obj is NULL:
+        cdef px.t_py* x = caller_py_object()
+        if mx.object_new_typed(mx.CLASS_BOX, mx.gensym("buffer~"), argc, argv) is NULL:
             raise ValueError(f"could not create buffer~ '{name}'")
-        self.ref = mp.buffer_ref_new(<mx.t_object*>caller_py_object(), str_to_sym(name))
-        self.name = name
+        self.bind(x, name)
 
     def __repr__(self) -> str:
+        if not self.exists():
+            return f"<Buffer '{self.name}' (no buffer~)>"
         return f"<Buffer '{self.name}' nframes:{self.framecount}>"
+
+    def exists(self) -> bool:
+        """Whether the buffer~ exists, and the `py` object that created this Buffer."""
+        return self.buf is not NULL and px.py_buffer_get(self.buf) is not NULL
 
     def __getbuffer__(self, Py_buffer *buffer, int flags):
         cdef Py_ssize_t itemsize = sizeof(float)
-        cdef Py_ssize_t framecount = <Py_ssize_t>mp.buffer_getframecount(self.obj)
-        cdef Py_ssize_t channelcount = <Py_ssize_t>mp.buffer_getchannelcount(self.obj)
+        cdef mp.t_buffer_obj* obj = self.get()
+        cdef Py_ssize_t framecount = <Py_ssize_t>mp.buffer_getframecount(obj)
+        cdef Py_ssize_t channelcount = <Py_ssize_t>mp.buffer_getchannelcount(obj)
         cdef Py_ssize_t total_samples = framecount * channelcount
 
-        self.locksamples()
+        self._lock(1)
 
         buffer.buf = self.samples
         buffer.obj = self
@@ -1288,7 +1322,7 @@ cdef class Buffer:
         buffer.readonly = 0
         buffer.format = "f"  # float not double!
         buffer.suboffsets = NULL
-        buffer.internal = NULL
+        buffer.internal = <void*>self.epoch
 
         if channelcount == 1:
             # Mono buffer: 1D array of shape (frames,)
@@ -1311,18 +1345,15 @@ cdef class Buffer:
             buffer.strides = &self.strides[0]
 
     def __releasebuffer__(self, Py_buffer *buffer):
-        self.unlocksamples()
+        px.py_buffer_unlock(self.buf, 1, <long>buffer.internal)
 
     @staticmethod
     cdef Buffer from_name(mx.t_object *x, str name):
         """Create a reference to a buffer~ object by name."""
         # Call to __new__ bypasses __init__ constructor
         cdef Buffer buffer = Buffer.__new__(Buffer)
-        buffer.ref = mp.buffer_ref_new(x, str_to_sym(name))
-        if not mp.buffer_ref_exists(buffer.ref):
-            raise ValueError(f"no buffer~ named '{name}'")
-        buffer.name = name
-        buffer.obj = mp.buffer_ref_getobject(buffer.ref)
+        buffer.bind(<px.t_py*>x, name)
+        buffer.get()
         return buffer
 
     @staticmethod
@@ -1370,8 +1401,7 @@ cdef class Buffer:
         return Buffer.from_name(x, name)
 
     def refresh(self):
-        """reset buffer object from ref"""
-        self.obj = mp.buffer_ref_getobject(self.ref)
+        """Does nothing: each method looks the buffer~ up. Kept for compatibility."""
 
     def change(self, str msg, *args) -> bool:
         """generic structural change method
@@ -1381,24 +1411,22 @@ cdef class Buffer:
         >>> buf.change("sizeinsamps", 20000)
         """
         cdef Atom atom = Atom.from_seq(args)
-
-        if (self.obj):
-            # mp.buffer_edit_begin(self.obj)
-            self.buffer_edit_begin()
-            mx.object_method_typed(
-                <mx.t_object*>self.obj, str_to_sym(msg), atom.size, atom.ptr, NULL)
-            # mp.buffer_edit_end(self.obj, 1)
-            self.buffer_edit_end()
-            self.setdirty()
-            return True
-
-        return False
+        cdef mp.t_buffer_obj* obj = self.get()
+        with nogil:
+            mp.buffer_edit_begin(obj)
+        mx.object_method_typed(
+            <mx.t_object*>obj, str_to_sym(msg), atom.size, atom.ptr, NULL)
+        with nogil:
+            mp.buffer_edit_end(obj, 1)
+            mp.buffer_setdirty(obj)
+        return True
 
     def framecount(self) -> int:
         """Get how many frames long the buffer content is in samples."""
         cdef mp.t_atom_long result
+        cdef mp.t_buffer_obj* obj = self.get()
         with nogil:
-            result = mp.buffer_getframecount(self.obj)
+            result = mp.buffer_getframecount(obj)
         return result
 
     def set_framecount(self, int frames):
@@ -1422,8 +1450,9 @@ cdef class Buffer:
     def samplerate(self) -> int:
         """Get the buffer's native sample rate in samples per second."""
         cdef mp.t_atom_float result
+        cdef mp.t_buffer_obj* obj = self.get()
         with nogil:
-            result = mp.buffer_getsamplerate(self.obj)
+            result = mp.buffer_getsamplerate(obj)
         return result
 
     def set_samplerate(self, int samplerate):
@@ -1474,29 +1503,31 @@ cdef class Buffer:
 
     def change_reference(self, str name):
         """Change a buffer reference to refer to a different buffer object by name."""
-        mp.buffer_ref_set(self.ref, str_to_sym(name))
-        if not mp.buffer_ref_exists(self.ref):
-            raise ValueError(f"no buffer~ named '{name}'")
-        self.obj = mp.buffer_ref_getobject(self.ref)
+        self.check()
+        px.py_buffer_set(self.buf, str_to_sym(name))
+        self.name = name
+        self.get()
 
     def view(self):
         """Open a viewer window to display the contents of the buffer."""
-        mp.buffer_view(self.obj)
+        mp.buffer_view(self.get())
 
     @property
     def channelcount(self) -> int:
         """Get how many channels are present in the buffer content."""
         cdef mp.t_atom_long result
+        cdef mp.t_buffer_obj* obj = self.get()
         with nogil:
-            result = mp.buffer_getchannelcount(self.obj)
+            result = mp.buffer_getchannelcount(obj)
         return result
 
     @property
     def millisamplerate(self) -> int:
         """Get the buffer's native sample rate in samples per millisecond."""
         cdef mp.t_atom_float result
+        cdef mp.t_buffer_obj* obj = self.get()
         with nogil:
-            result = mp.buffer_getmillisamplerate(self.obj)
+            result = mp.buffer_getmillisamplerate(obj)
         return result
 
     @property
@@ -1512,7 +1543,7 @@ cdef class Buffer:
     # @property
     def filename(self) -> str:
         """Retrieve the name of the last file to be read by a buffer~."""
-        return sym_to_str(mp.buffer_getfilename(self.obj))
+        return sym_to_str(mp.buffer_getfilename(self.get()))
 
     def set_filename(self, str filename):
         """set filename, uses 'replace <filename>' to set buffer length, contents from file"""
@@ -1522,35 +1553,38 @@ cdef class Buffer:
 
     def setdirty(self):
         """Set the buffer's dirty flag, indicating that changes have been made."""
+        cdef mp.t_buffer_obj* obj = self.get()
         with nogil:
-            mp.buffer_setdirty(self.obj)
+            mp.buffer_setdirty(obj)
 
     def setpadding(self, long samplecount):
         """Set the number of samples with which to zero-pad the buffer~'s contents."""
         cdef long count = samplecount
+        cdef mp.t_buffer_obj* obj = self.get()
         with nogil:
-            mp.buffer_setpadding(self.obj, count)
+            mp.buffer_setpadding(obj, count)
 
     def locksamples(self):
         """Claim the buffer~ and get a pointer to the first sample in memory."""
+        self._lock(0)
+
+    cdef _lock(self, int view):
         cdef float* ptr
+        cdef long epoch = 0
+        cdef mp.t_buffer_obj* obj = self.get()
         with nogil:
-            ptr = mp.buffer_locksamples(self.obj)
+            ptr = px.py_buffer_lock(self.buf, obj, view, &epoch)
         if ptr is NULL:
-            # a failed lock must not be paired with buffer_unlocksamples
             raise ValueError(f"could not lock samples of buffer~ '{self.name}'")
         self.samples = ptr
-        self.lock_count += 1
+        self.epoch = epoch
 
     def unlocksamples(self):
         """Release claim on buffer's contents so other objects can read/write to it."""
-        if self.lock_count == 0:
+        if self.buf is NULL:
             return
         with nogil:
-            mp.buffer_unlocksamples(self.obj)
-        self.lock_count -= 1
-        if self.lock_count == 0:
-            self.samples = NULL
+            px.py_buffer_unlock(self.buf, 0, self.epoch)
 
     def buffer_edit_begin(self):
         """begin buffer_edit block
@@ -1558,14 +1592,16 @@ cdef class Buffer:
         Use `buffer_edit` functions to collapse all operations of locking heavy `b_mutex`,
         setting b_valid flag, waiting on lightweight atomic b_inuse, etc.
         """
+        cdef mp.t_buffer_obj* obj = self.get()
         with nogil:
-            mp.buffer_edit_begin(self.obj)
+            mp.buffer_edit_begin(obj)
 
     def buffer_edit_end(self, int valid=1):
         """End a buffer_edit block"""
         cdef long v = valid
+        cdef mp.t_buffer_obj* obj = self.get()
         with nogil:
-            mp.buffer_edit_end(self.obj, v)
+            mp.buffer_edit_end(obj, v)
 
     # TODO: add start:end slice
     def get_samples(self):
@@ -1632,9 +1668,8 @@ cdef class Buffer:
 
     def _send_single(self, str msg):
         """Generic message sender for a one word message"""
-        if (self.obj):
-            mx.object_method_typed(
-                <mx.t_object*>self.obj, str_to_sym(msg), 0, NULL, NULL)
+        mx.object_method_typed(
+            <mx.t_object*>self.get(), str_to_sym(msg), 0, NULL, NULL)
 
     def _send_multi(self, str msg, *args):
         """Generic message sender for a message with a list of arguments
@@ -1642,12 +1677,13 @@ cdef class Buffer:
         >>> buf.send("fill", "sin", 24)
         """
         cdef Atom atom = Atom.from_seq(args)
-        if (self.obj):
-            self.locksamples()
-            mx.object_method_typed(
-                <mx.t_object*>self.obj, str_to_sym(msg), atom.size, atom.ptr, NULL)
-            self.unlocksamples()
-            self.setdirty()
+        cdef mp.t_buffer_obj* obj = self.get()
+        self.locksamples()
+        mx.object_method_typed(
+            <mx.t_object*>obj, str_to_sym(msg), atom.size, atom.ptr, NULL)
+        self.unlocksamples()
+        with nogil:
+            mp.buffer_setdirty(obj)
 
     def bang(self):
         """Redraw the buffer display"""
@@ -1717,8 +1753,11 @@ cdef class Buffer:
     def rename(self, str name):
         """Rename the buffer and tell other objects to refer to it by the new name.
         """
-        self.send("set", name)
-        self.send("name", name)
+        cdef mx.t_object* obj = <mx.t_object*>self.get()
+        cdef Atom atom = Atom(name)
+        mx.object_method_typed(obj, mx.gensym("set"), atom.size, atom.ptr, NULL)
+        mx.object_method_typed(obj, mx.gensym("name"), atom.size, atom.ptr, NULL)
+        self.change_reference(name)
 
     def normalize(self, float amount):
         """Normalize the audio in the buffer"""
@@ -6797,97 +6836,87 @@ cdef class PyExternal:
     Should expose as much functionality as possible.
     """
     cdef px.t_py *ptr
+    cdef mx.t_symbol *key # its registered name
     cdef public str name
 
     def __cinit__(self):
-        """Retrieves the py object name and reference.
-
-        PY_OBJ_NAME is set to __builtins__ at object creation
-        making it available to all modules.
-
-        Since all py objects are registered, knowing the name
-        allows any module in the namespace to get a reference
-        (as below) to its parent object.
-        """
+        """Wraps the py object that is calling: see caller_py_object()."""
         self.ptr = caller_py_object()
-        self.name = sym_to_str(<mx.t_symbol*>mx.object_attr_getsym(<mx.t_object*>self.ptr, mx.gensym("name")))
+        self.key = <mx.t_symbol*>mx.object_attr_getsym(<mx.t_object*>self.ptr, mx.gensym("name"))
+        self.name = sym_to_str(self.key)
+
+    cdef px.t_py* get(self) except NULL:
+        """Return the py object. Max has it registered by name until it is deleted."""
+        if mx.object_findregistered(mx.CLASS_BOX, self.key) != <void*>self.ptr:
+            raise RuntimeError(f"the py object '{self.name}' was deleted")
+        return self.ptr
 
     def __repr__(self) -> str:
-        return f"<PyExternal '{self.name}'>"
+        return f"<{type(self).__name__} '{self.name}'>"
 
     def bang(self):
         """Send bang out of left (default) outlet"""
-        px.py_bang(self.ptr)
+        px.py_bang(self.get())
 
     def bang_success(self):
         """Signal success by banging out of right outlet."""
-        px.py_bang_success(self.ptr)
+        px.py_bang_success(self.get())
 
     def bang_failure(self):
         """Signal failure by banging out of middle outlet."""
-        px.py_bang_failure(self.ptr)
+        px.py_bang_failure(self.get())
 
     def log_info(self, str msg):
         """Log info using object_post."""
         cdef bytes encoded = msg.encode()
-        px.py_info(self.ptr, "%s", <char*>encoded) # msg is not a format string
+        px.py_info(self.get(), "%s", <char*>encoded) # msg is not a format string
 
     def log_debug(self, str msg):
         """Log debug using object_post."""
         cdef bytes encoded = msg.encode()
-        px.py_debug(self.ptr, "%s", <char*>encoded) # msg is not a format string
+        px.py_debug(self.get(), "%s", <char*>encoded) # msg is not a format string
 
     def log_error(self, str s):
         """Log error using object_error."""
         cdef bytes encoded = s.encode()
-        px.py_error(self.ptr, "%s", <char*>encoded) # s is not a format string
+        px.py_error(self.get(), "%s", <char*>encoded) # s is not a format string
 
     def scan(self):
         """Scan patcher for named objects."""
-        px.py_scan(self.ptr)
+        px.py_scan(self.get())
 
     def lookup(self, str name) -> bool:
-        """Lookup a variable name in the object registry."""
-        cdef mx.t_hashtab* registry = px.py_get_global_registry()
+        """Whether the patcher, with its subpatchers, has an object with this scripting name."""
         cdef mx.t_object* obj = NULL
-        cdef mx.t_max_err err
-
-        if (mx.hashtab_getsize(registry) == 0):
-            self.log_error("registry not populated")
-            return
-
-        err = mx.hashtab_lookup(registry, str_to_sym(name), &obj)
-
-        if ((err != mx.MAX_ERR_NONE) or (obj == NULL)):
+        px.py_scan(self.get()) # the registry holds the last scan, of any py object
+        if mx.hashtab_lookup(px.py_get_global_registry(), str_to_sym(name), &obj) or obj is NULL:
             self.log_error("no object found with name")
             return False
-        else:
-            self.log_debug("found object")
-            return True
+        return True
 
     def get_patcher(self) -> Patcher:
         """Get the containing patcher."""
-        patcher = Patcher.from_object(<mx.t_object*>self.ptr)
+        patcher = Patcher.from_object(<mx.t_object*>self.get())
         return patcher
 
     def get_box(self) -> Box:
         """Get the external's box."""
-        box = Box.from_object_ptr(<mx.t_object*>self.ptr)
+        box = Box.from_object_ptr(<mx.t_object*>self.get())
         return box
 
     def get_buffer(self, name: str) -> Buffer:
         """Retrieve a buffer by name."""
-        buf = Buffer.from_name(<mx.t_object*>self.ptr, name)
+        buf = Buffer.from_name(<mx.t_object*>self.get(), name)
         return buf
 
     def create_buffer(self, name: str, sample_file: str) -> Buffer:
         """Create a buffer with a given name from a sample file."""
-        buf = Buffer.new(<mx.t_object*>self.ptr, name, sample_file)
+        buf = Buffer.new(<mx.t_object*>self.get(), name, sample_file)
         return buf
 
     def create_empty_buffer(self, str name, int duration_ms):
         """Create an empty buffer with a given name and duration in milliseconds."""
-        buf = Buffer.empty(<mx.t_object*>self.ptr, name, duration_ms)
+        buf = Buffer.empty(<mx.t_object*>self.get(), name, duration_ms)
         return buf
 
     def send(self, str name, *args):
@@ -6895,25 +6924,25 @@ cdef class PyExternal:
         _args = [name] + list(args)
         cdef Atom atom = Atom(*_args)
         assert isinstance(_args[0], str), "send first arg must be str name of receiver"
-        px.py_send(self.ptr, mx.gensym(""), atom.size, atom.ptr)
+        px.py_send(self.get(), mx.gensym(""), atom.size, atom.ptr)
 
     cdef out_sym(self, str arg):
         """Send a symbol to the outlet."""
-        cdef void* o = <void*>px.get_outlet(self.ptr)
+        cdef void* o = <void*>px.get_outlet(self.get())
         cdef mx.t_symbol* s = str_to_sym(arg)
         with nogil: # downstream objects may wait on a thread that needs the GIL
             mx.outlet_anything(o, s, 0, NULL)
 
     cdef out_float(self, float arg):
         """Send a float to the outlet."""
-        cdef void* o = <void*>px.get_outlet(self.ptr)
+        cdef void* o = <void*>px.get_outlet(self.get())
         cdef double f = arg
         with nogil:
             mx.outlet_float(o, f)
 
     cdef out_int(self, int arg):
         """Send an integer to the outlet."""
-        cdef void* o = <void*>px.get_outlet(self.ptr)
+        cdef void* o = <void*>px.get_outlet(self.get())
         cdef long n = arg
         with nogil:
             mx.outlet_int(o, n)
@@ -6935,7 +6964,7 @@ cdef class PyExternal:
                 atom.set_symbol(i, elem)
             else:
                 continue
-        cdef void* o = <void*>px.get_outlet(self.ptr)
+        cdef void* o = <void*>px.get_outlet(self.get())
         cdef mx.t_symbol* s = mx.gensym("list")
         cdef short ac = <short>atom.size
         cdef mx.t_atom* av = atom.ptr
@@ -6962,7 +6991,7 @@ cdef class PyExternal:
         """Send atoms to an outlet in your Max object, handling complex datatypes
         that may be present in those atoms.
         """
-        cdef void* o = <void*>px.get_outlet(self.ptr)
+        cdef void* o = <void*>px.get_outlet(self.get())
         cdef long ac = atoms.size
         cdef mx.t_atom* av = atoms.ptr
         with nogil: # downstream objects may wait on a thread that needs the GIL
@@ -6987,25 +7016,13 @@ cdef class PyExternal:
 
     cdef mx.t_max_err method_binbuf(self, mx.t_symbol* s, void* buf, mx.t_atom* rv):
         """Call a method with a binary buffer."""
-        return mx.object_method_binbuf(<mx.t_object*>self.ptr, s, buf, rv)
+        return mx.object_method_binbuf(<mx.t_object*>self.get(), s, buf, rv)
 
 # ----------------------------------------------------------------------------
-# Alternative external extension type (obj pointer retrieved via uintptr_t
+# Kept for compatibility
 
-cdef class PyMxObject:
-    """Alternative external extension type (obj pointer retrieved via uintptr_t)."""
-
-    cdef px.t_py *x
-
-    def __cinit__(self):
-        self.x = caller_py_object()
-
-    def __repr__(self) -> str:
-        return f"<PyMxObject '{self.name}'>"
-
-    cpdef bang(self):
-        """send a bang"""
-        px.py_bang(self.x)
+cdef class PyMxObject(PyExternal):
+    """Same as PyExternal."""
 
 def test_ref():
     """Test the reference to the py object."""
@@ -9417,9 +9434,9 @@ def send(name, *args):
     ext.send(name, *args)
 
 def lookup(name):
-    """Lookup a variable name in the object registry."""
+    """Whether the patcher has an object with this scripting name."""
     ext = PyExternal()
-    ext.lookup(name)
+    return ext.lookup(name)
 
 def post(str s):
     """Post a message to the console."""

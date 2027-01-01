@@ -23,6 +23,16 @@ static int err_has(const char* s) { return strstr(host_errors, s) != NULL; }
 static int ran(void) { return out_is("right bang\n"); }
 static double ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
 // `expr` is true in x's namespace
+static int file_is(const char* path, const char* text)
+{
+    char buf[1024] = {0};
+    FILE* f = fopen(path, "r");
+    if (!f) return 0;
+    fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    return !strcmp(buf, text);
+}
+static void file_write(const char* path, const char* text) { FILE* f = fopen(path, "w"); fputs(text, f); fclose(f); }
 static int truth(void* x, const char* expr)
 {
     char text[1024];
@@ -86,10 +96,25 @@ static void test_end(void* last)
     host_attr(last, "max_execution_time", "100");
     code(last, "while True: pass");
     host_delete(last);
+#if PY_FINALIZE_ON_LAST_FREE
     CHECK(!Py_IsInitialized(), "the interpreter ends with the watchdog running");
+#else
+    CHECK(Py_IsInitialized(), "the interpreter outlives the last object");
+#endif
     void* x = host_create("@max_execution_time 100");
     code(x, "while True: pass");
-    CHECK(err_has("CodeTimeout"), "and starts again with a new watchdog");
+    CHECK(err_has("CodeTimeout"), "a new object has a new watchdog");
+#if !PY_FINALIZE_ON_LAST_FREE
+    code(x, "import api\napi.get_outlet().int(5)");
+    CHECK(out_is("left int 5\nright bang\n"), "and api works in it");
+    char text[1200]; snprintf(text, sizeof text, "import atexit\natexit.register(lambda: open('%s/quit.txt', 'w').write('bye'))", host_root);
+    code(x, text);
+    host_delete(x);
+    snprintf(text, sizeof text, "%s/quit.txt", host_root); unlink(text);
+    host_quit(NULL);
+    CHECK(file_is(text, "bye"), "atexit handlers run when Max quits");
+    return;
+#endif
     host_delete(x);
 }
 
@@ -181,6 +206,115 @@ static void test_modules(void)
     CHECK(out_is(""), "the Metro stops with its object");
 }
 
+/* ---- reload ---- */
+
+static void mod(const char* name, const char* text)
+{
+    char path[1200]; snprintf(path, sizeof path, "%s/%s.py", host_root, name);
+    file_write(path, text);
+}
+
+static void test_reload(void)
+{
+    char text[1300];
+    void* x = host_create("@name __main__");
+    void* y = host_create("@name other");
+    // rl_c takes f from rl_b, which rl_a imports first
+    mod("rl_a", "import rl_b, rl_c\n"); mod("rl_b", "def f(): return 1\n"); mod("rl_c", "from rl_b import f\n");
+    snprintf(text, sizeof text, "import sys\nsys.path.insert(0, '%s')\nimport rl_a, rl_b, rl_c, json, music\nold = json.loads, music.note\nraw = rl_b", host_root);
+    code(x, text); CHECK(ran(), "import the modules");
+    code(y, "import rl_c");
+    mod("rl_b", "def f(): return 1000\n");
+    clear(); host_send(x, "reload", "");
+    CHECK(ran() && truth(x, "rl_b.f() == rl_c.f() == rl_a.rl_c.f() == 1000"), "reload, in the order of the imports");
+    CHECK(truth(y, "rl_c.f() == 1000"), "the other objects see the new code");
+    CHECK(truth(x, "raw is rl_b is sys.modules['rl_b'] and old == (json.loads, music.note)"), "modules keep their identity; Python's and py's own stay");
+    mod("rl_b", "def f(: return 20000\n"); // the same size: a .pyc would match
+    clear(); host_send(x, "reload", "");
+    CHECK(err_has("reload failed: SyntaxError") && !strcmp(host_out, "middle bang\n"), "an error in a module");
+    CHECK(truth(x, "sys.modules['rl_b'] is rl_b and sys.modules['rl_a'] is rl_a and rl_b.f() == 1000 and len([f for f in sys.meta_path if type(f).__name__ == 'Finder']) == 0"), "leaves the old modules");
+    mod("rl_b", "def f(): return 300000\n");
+    clear(); host_send(x, "reload", ""); CHECK(ran() && truth(x, "rl_c.f() == 300000"), "and the next reload works");
+    code(x, "for n in 'rl_a', 'rl_b', 'rl_c': del sys.modules[n]\nsys.path.pop(0)");
+    clear(); host_send(x, "reload", ""); CHECK(ran(), "nothing to reload");
+    host_delete(x); host_delete(y);
+}
+
+/* ---- api holds and guesses no object ---- */
+
+static void test_api_owner(void)
+{
+    void* x = host_create("@name __main__");
+    code(x, "import sys, types\nm = sys.modules['helper'] = types.ModuleType('helper')\n"
+            "exec('import api, threading\\next = api.PyExternal(); alt = api.PyMxObject()\\ndef err(f, *a):\\n    try: f(*a)\\n    except RuntimeError as e: return str(e)\\n"
+            "def thread(f, *a):\\n    r = []\\n    t = threading.Thread(target=lambda: r.append(err(f, *a))); t.start(); t.join(); return r[0]', m.__dict__)\nimport helper");
+    CHECK(ran(), "a module that saves its object");
+    code(x, "helper.ext.out(1); helper.alt.bang_failure()"); CHECK(out_is("left int 1\nmiddle bang\nright bang\n"), "can use it");
+    CHECK(truth(x, "repr(helper.ext) == \"<PyExternal '__main__'>\" and repr(helper.alt) == \"<PyMxObject '__main__'>\""), "repr");
+
+    void* y = host_create("@name newest");
+    CHECK(truth(x, "'no py object' in helper.thread(helper.api.out, 1)"), "a thread in a module has no object");
+    code(x, "import api, threading\no = api.get_outlet()\nhelper.thread(o.int, 2)\nt = threading.Thread(target=lambda: api.out(3)); t.start(); t.join()");
+    CHECK(out_is("left int 2\nleft int 3\nright bang\n"), "but can use a saved Outlet, or a function of the py object");
+    CHECK(truth(x, "not hasattr(__import__('builtins'), 'PY_OBJ_NAME')"), "no object's name is in builtins");
+
+    host_scripting_name = "one"; host_send(y, "scan", "");
+    host_scripting_name = "two";
+    CHECK(truth(x, "api.lookup('two') is True"), "lookup scans first");
+    code(x, "assert api.lookup('one') is False"); CHECK(err_has("no object found") && !strcmp(host_out, "right bang\n"), "and drops names that are gone");
+    host_scripting_name = "";
+
+    host_delete(x); x = host_create("@name other");
+    code(x, "import helper");
+    CHECK(truth(x, "all('was deleted' in helper.err(f) for f in (helper.ext.bang, helper.ext.get_patcher, helper.alt.bang)) and 'was deleted' in helper.err(helper.ext.out, 1)"), "a deleted object raises");
+    code(x, "del sys.modules['helper']") ; host_delete(x); host_delete(y);
+}
+
+/* ---- api.Buffer ---- */
+
+static void test_buffer(void)
+{
+    void* x = host_create("@name __main__");
+    void* y = host_create("@name other");
+    host_buffer_new("b1", 4);
+    code(x, "import api, sys, types\nb = api.get_buffer('b1')\n"
+            "def err(f, *a):\n    try: f(*a)\n    except Exception as e: return type(e).__name__ + ': ' + str(e)\n"
+            "def dead(b, name):\n    fs = [lambda: b.framecount, lambda: b.n_samples, lambda: memoryview(b), b.locksamples, b.setdirty, b.view, b.clear, b.get_samples, lambda: b.fill('sin', 2), lambda: b.change('crop', 1, 2)]\n"
+            "    return not b.exists() and {err(f) for f in fs} == {name}\n"
+            "b.set_samples(__import__('array').array('f', [1, 2, 3, 4, 5]))");
+    CHECK(ran() && truth(x, "b.framecount == 5 and list(b.get_samples()) == [1, 2, 3, 4, 5] and b.exists()") && !host_buffer_locks, "Buffer");
+    code(x, "v = memoryview(b); v[0] = 9.0"); CHECK(host_buffer_locks == 1 && truth(x, "b.get_samples()[0] == 9.0"), "a view locks the buffer~");
+
+    clear(); host_buffer_delete("b1");
+    CHECK(err_has("deleted or renamed buffer~ 'b1' while a view"), "a view in use is reported");
+    CHECK(!host_buffer_locks && !host_buffer_locked_frees, "a deleted buffer~ is unlocked first");
+    CHECK(truth(x, "dead(b, \"ValueError: no buffer~ named 'b1'\")"), "then each method raises");
+    CHECK(truth(x, "repr(b) == \"<Buffer 'b1' (no buffer~)>\""), "and repr works");
+    host_buffer_new("b1", 3);
+    CHECK(truth(x, "b.exists() and b.framecount == 3"), "a new buffer~ of that name is used");
+    for (int i = 0; i < 2; i++) { host_buffer_delete("b1"); if (i) truth(x, "err(lambda: b.framecount)"); host_buffer_new("b1", 3); CHECK(truth(x, "b.framecount == 3") && host_buffer_refs == 1, "after each undo"); }
+    code(x, "w = memoryview(b); v.release()"); CHECK(ran() && host_buffer_locks == 1, "the end of an old view keeps the lock of a new one");
+    code(x, "w.release(); b.unlocksamples()"); CHECK(ran() && !host_buffer_locks, "locks are released once");
+
+    code(x, "b.locksamples(); b.rename('b2')"); CHECK(ran() && truth(x, "b.name == 'b2' and b.framecount == 3"), "rename");
+    host_buffer_new("b3", 7);
+    code(x, "v = memoryview(b); b.change_reference('b3'); v.release()"); CHECK(err_has("a Buffer left buffer~ 'b2' while a view") && !strcmp(host_out, "right bang\n") && !host_buffer_locks && truth(x, "b.framecount == 7"), "change_reference");
+    CHECK(truth(x, "'none' in err(b.change_reference, 'none') and 'none' in err(api.get_buffer, 'none')"), "a missing buffer~");
+
+    code(x, "b.change_reference('b3')\nsys.modules['helper'] = m = types.ModuleType('helper')\nm.b, m.dead, m.v = b, dead, memoryview(b)");
+    code(y, "import api\nmine = api.get_buffer('b3')"); CHECK(ran(), "a second owner");
+    clear(); host_delete(x);
+    CHECK(err_has("the py object was deleted that refers to buffer~ 'b3' while a view"), "a view in a module is reported");
+    CHECK(!host_buffer_locks && host_buffer_refs == 1, "deleting the py object frees its refs and locks");
+    host_buffer_delete("b3"); host_buffer_new("b3", 2);
+    CHECK(truth(y, "mine.framecount == 2"), "the refs of other objects stay");
+    CHECK(truth(y, "(h := __import__('helper')).dead(h.b, \"RuntimeError: Buffer 'b3': its py object was deleted\")"), "its Buffers raise");
+    code(y, "h.v.release(); del h.b, h.v, h, __import__('sys').modules['helper']\nmine = None\nimport gc; gc.collect()"); CHECK(ran() && !host_buffer_refs && !host_buffer_locks, "a collected Buffer frees its ref");
+    code(y, "def f(): return keep\nkeep = memoryview(api.get_buffer('b3'))"); CHECK(ran() && host_buffer_locks == 1, "a view in the namespace");
+    clear(); host_delete(y); CHECK(!host_errors[0] && !host_buffer_locks && !host_buffer_refs, "goes with the object, without a report");
+    host_buffer_delete("b3"); host_buffer_delete("b2");
+}
+
 /* ---- @fn ---- */
 
 static void test_function(void)
@@ -234,17 +368,6 @@ static void test_preset(void)
 
 /* ---- the editor ---- */
 
-static int file_is(const char* path, const char* text)
-{
-    char buf[1024] = {0};
-    FILE* f = fopen(path, "r");
-    if (!f) return 0;
-    fread(buf, 1, sizeof buf - 1, f);
-    fclose(f);
-    return !strcmp(buf, text);
-}
-static void file_write(const char* path, const char* text) { FILE* f = fopen(path, "w"); fputs(text, f); fclose(f); }
-
 static void test_editor(void)
 {
     char a[1100], b[1100], c[1100];
@@ -290,7 +413,7 @@ int main(int argc, char** argv)
     snprintf(host_root, sizeof host_root, "%s", argv[1]);
     ext_main(NULL);
     void* last = host_create("@name last"); // keeps the interpreter
-    test_timeout(); test_schedule(); test_clock(); test_modules(); test_function(); test_preset(); test_editor();
+    test_timeout(); test_schedule(); test_clock(); test_modules(); test_reload(); test_api_owner(); test_buffer(); test_function(); test_preset(); test_editor();
     test_end(last);
     printf("%s\n", fails ? "FAILED" : "all passed");
     return fails != 0;
