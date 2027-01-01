@@ -1,5 +1,7 @@
 # zedit.c - Complete Fix Summary
 
+> Historical. It describes the mongoose-based server, removed since. See [SECURITY.md](docs/SECURITY.md).
+
 This document summarizes all fixes applied to the zedit Max/MSP external to resolve hanging, threading, and functionality issues.
 
 ## Overview

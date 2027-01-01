@@ -67,6 +67,13 @@ t_max_err py_exec_single_input(t_py* x, const char* code);
 char* py_exec_file_input_with_output(t_py* x, const char* code);
 char* py_exec_single_input_with_output(t_py* x, const char* code);
 
+// raise KeyboardInterrupt in code run by the two functions above
+void py_interrupt(t_py* x);
+
+// before the main thread waits for a thread that may run Python
+PyThreadState* py_unlock(void);
+void py_relock(PyThreadState* state);
+
 // get runtime python version
 #define _STR(x) #x
 #define STR(x) _STR(x)
@@ -118,6 +125,7 @@ struct t_py
     short p_code_path;                      /*!< short code for max file system */
     t_symbol* p_code_filepath;              /*!< filepath to python file to execfile */
     PyObject* p_globals;                    /*!< per object 'globals' python namespace */
+    unsigned long p_running;                /*!< thread running captured code, or 0; guarded by the GIL */
 };
 
 // clang-format on
@@ -243,7 +251,7 @@ static const char* py_allowed_modules[] = {
 /**
  * @brief Check if a module is in the import whitelist
  *
- * @param module_name The name of the module to check
+ * @param module_name The name of the module; a submodule follows its package
  * @return 1 if allowed, 0 if not allowed
  */
 int py_is_module_allowed(const char* module_name)
@@ -252,8 +260,10 @@ int py_is_module_allowed(const char* module_name)
         return 0;
     }
 
+    size_t len = strcspn(module_name, ".");
     for (int i = 0; py_allowed_modules[i] != NULL; i++) {
-        if (strcmp(module_name, py_allowed_modules[i]) == 0) {
+        if (strlen(py_allowed_modules[i]) == len
+            && strncmp(module_name, py_allowed_modules[i], len) == 0) {
             return 1;
         }
     }
@@ -265,30 +275,30 @@ int py_is_module_allowed(const char* module_name)
  */
 static PyObject* py_restricted_import(PyObject* self, PyObject* args, PyObject* kwargs)
 {
-    const char* name = NULL;
+    static char* keywords[] = {"name", "globals", "locals", "fromlist", "level", NULL};
+    PyObject* name = NULL;
+    PyObject* globals = NULL;
+    PyObject* locals = NULL;
+    PyObject* fromlist = NULL;
+    int level = 0;
 
-    // Extract module name from arguments
-    if (!PyArg_ParseTuple(args, "s", &name)) {
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "U|OOOi:__import__", keywords,
+                                     &name, &globals, &locals, &fromlist, &level)) {
         return NULL;
     }
 
-    // Check whitelist
-    if (!py_is_module_allowed(name)) {
+    const char* module_name = PyUnicode_AsUTF8(name);
+    if (module_name == NULL) {
+        return NULL;
+    }
+    if (level != 0 || !py_is_module_allowed(module_name)) {
         PyErr_Format(PyExc_ImportError,
-                     "Module '%s' is not allowed in sandboxed environment", name);
+                     "Module '%s' is not allowed in sandboxed environment", module_name);
         return NULL;
     }
 
-    // Use the original __import__ for allowed modules
-    PyObject* builtins = PyEval_GetBuiltins();
-    PyObject* import_func = PyDict_GetItemString(builtins, "__import__");
-
-    if (import_func == NULL) {
-        PyErr_SetString(PyExc_RuntimeError, "Cannot find __import__");
-        return NULL;
-    }
-
-    return PyObject_Call(import_func, args, kwargs);
+    // not the builtin __import__: in sandboxed code that is this function
+    return PyImport_ImportModuleLevelObject(name, globals, locals, fromlist, level);
 }
 
 /**
@@ -364,18 +374,97 @@ int py_setup_sandbox(PyObject* globals)
 #endif  // PY_ENABLE_SANDBOX
 
 // ---------------------------------------------------------------------------------------
+// HELPERS IN PYTHON
+
+/**
+ * @brief Python side of captured execution and of the `pipe` message
+ *
+ * Output is captured per thread. Replacing sys.stdout for the length of a run
+ * would mix the output of instances running at the same time.
+ */
+static const char* py_support_source =
+    "import io, sys, threading, traceback\n"
+    "_local = threading.local()\n"
+    "\n"
+    "class _Stream:\n"
+    "    def __init__(self, base):\n"
+    "        self._base = base\n"
+    "    def write(self, text):\n"
+    "        out = getattr(_local, 'out', None)\n"
+    "        if out is None:\n"
+    "            out = self._base\n"
+    "        return len(text) if out is None else out.write(text)\n"
+    "    def flush(self):\n"
+    "        if self._base is not None:\n"
+    "            self._base.flush()\n"
+    "    def __getattr__(self, name):\n"
+    "        return getattr(self._base, name)\n"
+    "\n"
+    "def run(code, mode, namespace):\n"
+    "    for name in ('stdout', 'stderr'):\n"
+    "        stream = getattr(sys, name, None)\n"
+    "        if not isinstance(stream, _Stream):\n"
+    "            setattr(sys, name, _Stream(stream))\n"
+    "    out = _local.out = io.StringIO()\n"
+    "    try:\n"
+    "        exec(compile(code, '<zedit>', mode, dont_inherit=True), namespace)\n"
+    "    except BaseException as e:\n"
+    "        traceback.print_exception(type(e), e, e.__traceback__.tb_next, file=out)\n"
+    "    finally:\n"
+    "        _local.out = None\n"
+    "    return out.getvalue().replace('\\0', '\\ufffd').encode('utf-8', 'replace')\n"
+    "\n"
+    "def pipe(text, namespace):\n"
+    "    value, *functions = text.split()\n"
+    "    value = eval(value, namespace)\n"
+    "    for f in functions:\n"
+    "        value = eval(f, namespace)(value)\n"
+    "    return value\n";
+
+static PyObject* py_support = NULL; // namespace of py_support_source
+
+/**
+ * @brief Load py_support on first use. Needs the GIL.
+ *
+ * @return 0 on success, -1 with a Python error set
+ */
+static int py_load_support(void)
+{
+    if (py_support != NULL)
+        return 0;
+
+    PyObject* ns = PyDict_New();
+    if (ns == NULL)
+        return -1;
+    PyObject* res = NULL;
+    if (PyDict_SetItemString(ns, "__builtins__", PyEval_GetBuiltins()) == 0)
+        res = PyRun_String(py_support_source, Py_file_input, ns, ns);
+    if (res == NULL) {
+        Py_DECREF(ns);
+        return -1;
+    }
+    Py_DECREF(res);
+    py_support = ns;
+    return 0;
+}
+
+// ---------------------------------------------------------------------------------------
 // OBJECT INIT / FREE
 
 /**
  * @brief Initializes and allocate t_py object instance
  *
- * @return t_py*  pointer to object structure
+ * The first instance initializes the interpreter and releases the GIL. Later
+ * ones only add a namespace: another external may also have initialized it.
+ *
+ * @return t_py*  pointer to object structure, or NULL on failure
  */
 t_py* py_init(t_class* c)
 {
     wchar_t* python_home = NULL;
+    int initialize = !Py_IsInitialized();
 
-    if (c) { // special-case pythonhome config, only makes sense if c not NULL
+    if (c && initialize) { // special-case pythonhome config, only makes sense if c not NULL
 
 #if defined(__APPLE__) && defined(BUILD_STATIC)
     const char* resources_path = string_getptr(
@@ -410,27 +499,35 @@ t_py* py_init(t_class* c)
     x->p_code_pathname[0] = 0;
     x->p_code_path = 0;
     x->p_code_filepath = gensym("");
+    x->p_running = 0;
 
+    if (initialize) {
 #if PY_VERSION_HEX < 0x0308000
-    if (python_home != NULL) {
-        Py_SetPythonHome(python_home);
-        PyMem_RawFree(python_home);
-    }
-    Py_Initialize();
+        if (python_home != NULL) {
+            Py_SetPythonHome(python_home);
+            PyMem_RawFree(python_home);
+        }
+        Py_Initialize();
 #else
-    PyConfig config;
-    PyConfig_InitPythonConfig(&config);
-    config.parse_argv = 0; // Disable parsing command line arguments
-    config.isolated = 0;   // default is disabled
-    config.home = python_home;
+        PyConfig config;
+        PyConfig_InitPythonConfig(&config);
+        config.parse_argv = 0; // Disable parsing command line arguments
+        config.isolated = 0;   // default is disabled
+        config.home = python_home;
 
-    PyStatus status = Py_InitializeFromConfig(&config);
-    if (PyStatus_Exception(status)) {
+        PyStatus status = Py_InitializeFromConfig(&config);
+        if (PyStatus_Exception(status)) {
+            PyConfig_Clear(&config);
+            py_error(x, "could not initialize python");
+            free(x);
+            return NULL;
+        }
         PyConfig_Clear(&config);
-        py_error(x, "could not initialize python");
-    }
-    PyConfig_Clear(&config);
 #endif
+        PyEval_SaveThread(); // release the GIL so that other threads can run code
+    }
+
+    PyGILState_STATE gstate = PyGILState_Ensure();
 
     // python init
     PyObject* main_mod = PyImport_AddModule(x->p_name->s_name); // borrowed
@@ -458,13 +555,13 @@ t_py* py_init(t_class* c)
 
     Py_XDECREF(p_name);
 
-    // CRITICAL: Release GIL so other threads (like webserver) can execute Python code
-    // After Py_Initialize(), the main thread holds the GIL. We must release it
-    // so that other threads can call PyGILState_Ensure() successfully.
-    // Note: In Python 3.7+, PyEval_InitThreads() is deprecated and called automatically
-    PyEval_SaveThread();  // Releases GIL and saves thread state
+    if (py_load_support() < 0) {
+        py_handle_error(x, (char*)"could not load python helpers");
+    }
 
-    py_log(x, (char*)"Python initialized and GIL released for multi-threading");
+    PyGILState_Release(gstate);
+
+    py_log(x, (char*)"Python initialized");
 
     return x;
 }
@@ -476,8 +573,17 @@ t_py* py_init(t_class* c)
  */
 void py_free(t_py* x)
 {
+    if (x == NULL)
+        return;
+
     py_log(x, (char*)"deleting object %s", x->p_name->s_name);
-    Py_XDECREF(x->p_globals);
+
+    // p_globals is borrowed from the module: drop the module instead
+    PyGILState_STATE gstate = PyGILState_Ensure();
+    if (PyDict_DelItemString(PyImport_GetModuleDict(), x->p_name->s_name) < 0)
+        PyErr_Clear();
+    PyGILState_Release(gstate);
+
     // Note: Do NOT call Py_FinalizeEx() here - it shuts down the entire
     // Python interpreter, not just this object's namespace. This would
     // corrupt the interpreter if multiple py objects exist.
@@ -678,16 +784,17 @@ void py_handle_error(t_py* x, char* fmt, ...)
         PyObject *ptype, *pvalue, *ptraceback;
         PyErr_Fetch(&ptype, &pvalue, &ptraceback);
         PyErr_NormalizeException(&ptype, &pvalue, &ptraceback);
-        Py_XDECREF(ptype);
 
-        PyObject* pvalue_pstr = PyObject_Repr(pvalue);
-        const char* pvalue_str = PyUnicode_AsUTF8(pvalue_pstr);
-        Py_XDECREF(pvalue);
-        Py_XDECREF(pvalue_pstr);
-
-        Py_XDECREF(ptraceback);
+        PyObject* pvalue_pstr = pvalue ? PyObject_Repr(pvalue) : NULL;
+        const char* pvalue_str = pvalue_pstr ? PyUnicode_AsUTF8(pvalue_pstr) : NULL;
 
         error("[py %s] %s: %s", x->p_name->s_name, msg, pvalue_str ? pvalue_str : "(unknown)");
+
+        PyErr_Clear(); // repr() or the conversion may have failed
+        Py_XDECREF(pvalue_pstr);
+        Py_XDECREF(ptype);
+        Py_XDECREF(pvalue);
+        Py_XDECREF(ptraceback);
     }
 }
 
@@ -812,8 +919,8 @@ t_max_err py_handle_list_output(t_py* x, void* outlet, PyObject* plist)
             goto error;
         }
 
-        // Check for excessive sequence size to prevent resource exhaustion
-        #define PY_MAX_SEQUENCE_SIZE 1048576  // 1M elements maximum
+        // Larger sequences would overflow the count
+        #define PY_MAX_SEQUENCE_SIZE 32767  // outlet_list() takes a short
         if (seq_size > PY_MAX_SEQUENCE_SIZE) {
             py_error(x, (char*)"sequence too large (%d elements, max %d)",
                      seq_size, PY_MAX_SEQUENCE_SIZE);
@@ -975,6 +1082,7 @@ t_max_err py_handle_dict_output(t_py* x, void* outlet, PyObject* pdict)
         if (PyList_Check(pval)) {                   // expecting a python list
             py_handle_list_output(x, outlet, pval); // this decrefs pval
             Py_XDECREF(pfun_co);
+            Py_DECREF(pdict);
             return MAX_ERR_NONE;
         } else {
             py_error(x, (char*)"expected list output got something else");
@@ -985,6 +1093,7 @@ t_max_err py_handle_dict_output(t_py* x, void* outlet, PyObject* pdict)
 error:
     py_handle_error(x, (char*)"py_handle_dict_output failed");
     Py_XDECREF(pfun_co);
+    Py_XDECREF(pdict);
     Py_XDECREF(pval);
     return MAX_ERR_GENERIC;
 }
@@ -994,7 +1103,7 @@ error:
  * object
  *
  * @param x pointer to object struct
- * @param pval python object
+ * @param pval python object; its reference is released
  * @return t_max_err error code
  */
 t_max_err py_handle_output(t_py* x, void* outlet, PyObject* pval)
@@ -1026,11 +1135,13 @@ t_max_err py_handle_output(t_py* x, void* outlet, PyObject* pval)
     }
 
     else if (pval == Py_None) {
+        Py_DECREF(pval);
         return MAX_ERR_GENERIC;
     }
 
     else {
-        py_error(x, (char*)"cannot handle his type of value");
+        py_error(x, (char*)"cannot handle this type of value");
+        Py_DECREF(pval);
         return MAX_ERR_GENERIC;
     }
 }
@@ -1066,14 +1177,14 @@ t_max_err py_import(t_py* x, t_symbol* s)
 #endif
 
         x_module = PyImport_ImportModule(s->s_name);
-        // x_module borrrowed ref
         if (x_module == NULL) {
             goto error;
         }
         PyDict_SetItemString(x->p_globals, s->s_name, x_module);
-        PyGILState_Release(gstate);
+        Py_DECREF(x_module);
         py_log(x, (char*)"imported: %s", s->s_name);
     }
+    PyGILState_Release(gstate);
     return MAX_ERR_NONE;
 
 error:
@@ -1199,290 +1310,92 @@ error:
 
 
 /**
- * @brief Execute a c string as a file-length block of python code with output capture
+ * @brief Execute code and return what it prints, including any traceback
  *
  * @param x pointer to object structure
  * @param code char* python code
- * @return char* captured output (caller must free), or NULL on error
+ * @param mode "exec" for a file, "single" for an interactive statement
+ * @return char* output (caller must free), or NULL if out of memory
+ */
+static char* py_run_captured(t_py* x, const char* code, const char* mode)
+{
+    if (strlen(code) > PY_MAX_CODE_SIZE) {
+        return strdup("Error: code too large\n");
+    }
+
+    PyGILState_STATE gstate = PyGILState_Ensure();
+
+    char* output = NULL;
+    unsigned long thread = PyThread_get_thread_ident();
+    PyObject* run = py_support ? PyDict_GetItemString(py_support, "run") : NULL; // borrowed
+
+    x->p_running = thread;
+    PyObject* pval = run ? PyObject_CallFunction(run, "ssO", code, mode, x->p_globals) : NULL;
+    if (x->p_running == thread) {
+        x->p_running = 0;
+    }
+
+    if (pval != NULL && PyBytes_Check(pval)) {
+        output = strdup(PyBytes_AsString(pval));
+    } else {
+        // an interrupt outside the code itself, or no memory
+        py_handle_error(x, (char*)"run");
+        output = strdup("Error: interrupted\n");
+    }
+    Py_XDECREF(pval);
+    PyGILState_Release(gstate);
+    return output;
+}
+
+/**
+ * @brief Execute a file-length block of python code with output capture
+ *
+ * See py_run_captured().
  */
 char* py_exec_file_input_with_output(t_py* x, const char* code)
 {
-    // Validate input size
-    size_t code_len = strlen(code);
-    if (code_len > PY_MAX_CODE_SIZE) {
-        py_error(x, "code too large (%zu bytes, max %d)", code_len, PY_MAX_CODE_SIZE);
-        return NULL;
-    }
-
-    PyGILState_STATE gstate;
-    gstate = PyGILState_Ensure();
-
-    PyObject* pval = NULL;
-    PyObject* sys_module = NULL;
-    PyObject* io_module = NULL;
-    PyObject* string_io = NULL;
-    PyObject* old_stdout = NULL;
-    PyObject* old_stderr = NULL;
-    PyObject* getvalue_method = NULL;
-    PyObject* output_obj = NULL;
-    char* output_str = NULL;
-
-    // Import sys and io modules
-    sys_module = PyImport_ImportModule("sys");
-    if (sys_module == NULL) {
-        py_error(x, "failed to import sys module");
-        goto error;
-    }
-
-    io_module = PyImport_ImportModule("io");
-    if (io_module == NULL) {
-        py_error(x, "failed to import io module");
-        goto error;
-    }
-
-    // Create StringIO object
-    PyObject* string_io_class = PyObject_GetAttrString(io_module, "StringIO");
-    if (string_io_class == NULL) {
-        py_error(x, "failed to get StringIO class");
-        goto error;
-    }
-    string_io = PyObject_CallObject(string_io_class, NULL);
-    Py_DECREF(string_io_class);
-    if (string_io == NULL) {
-        py_error(x, "failed to create StringIO object");
-        goto error;
-    }
-
-    // Save old stdout and stderr
-    old_stdout = PyObject_GetAttrString(sys_module, "stdout");
-    old_stderr = PyObject_GetAttrString(sys_module, "stderr");
-
-    // Redirect stdout and stderr to StringIO
-    if (PyObject_SetAttrString(sys_module, "stdout", string_io) < 0) {
-        py_error(x, "failed to redirect stdout");
-        goto error;
-    }
-    if (PyObject_SetAttrString(sys_module, "stderr", string_io) < 0) {
-        py_error(x, "failed to redirect stderr");
-        goto error;
-    }
-
-    // Execute code
-    pval = PyRun_String(code, Py_file_input, x->p_globals, x->p_globals);
-
-    // Restore stdout and stderr (even if execution failed)
-    if (old_stdout) {
-        PyObject_SetAttrString(sys_module, "stdout", old_stdout);
-    }
-    if (old_stderr) {
-        PyObject_SetAttrString(sys_module, "stderr", old_stderr);
-    }
-
-    if (pval == NULL) {
-        // Capture error output from StringIO before reporting error
-        getvalue_method = PyObject_GetAttrString(string_io, "getvalue");
-        if (getvalue_method != NULL) {
-            output_obj = PyObject_CallObject(getvalue_method, NULL);
-            if (output_obj != NULL && PyUnicode_Check(output_obj)) {
-                const char* temp_str = PyUnicode_AsUTF8(output_obj);
-                if (temp_str != NULL) {
-                    output_str = strdup(temp_str);
-                }
-            }
-        }
-        goto error;
-    }
-
-    // Get captured output
-    getvalue_method = PyObject_GetAttrString(string_io, "getvalue");
-    if (getvalue_method == NULL) {
-        py_error(x, "failed to get getvalue method");
-        goto error;
-    }
-
-    output_obj = PyObject_CallObject(getvalue_method, NULL);
-    if (output_obj == NULL) {
-        py_error(x, "failed to call getvalue");
-        goto error;
-    }
-
-    if (PyUnicode_Check(output_obj)) {
-        const char* temp_str = PyUnicode_AsUTF8(output_obj);
-        if (temp_str != NULL) {
-            output_str = strdup(temp_str);
-        }
-    }
-
-    // Cleanup
-    Py_XDECREF(pval);
-    Py_XDECREF(sys_module);
-    Py_XDECREF(io_module);
-    Py_XDECREF(string_io);
-    Py_XDECREF(old_stdout);
-    Py_XDECREF(old_stderr);
-    Py_XDECREF(getvalue_method);
-    Py_XDECREF(output_obj);
-    PyGILState_Release(gstate);
-
-    py_log(x, (char*)"py_exec_file_input_with_output");
-    return output_str ? output_str : strdup("");
-
-error:
-    py_handle_error(x, (char*)"py_exec_file_input_with_output");
-    Py_XDECREF(pval);
-    Py_XDECREF(sys_module);
-    Py_XDECREF(io_module);
-    Py_XDECREF(string_io);
-    Py_XDECREF(old_stdout);
-    Py_XDECREF(old_stderr);
-    Py_XDECREF(getvalue_method);
-    Py_XDECREF(output_obj);
-    PyGILState_Release(gstate);
-    return output_str;  // May be NULL or partial output
+    return py_run_captured(x, code, "exec");
 }
 
-
 /**
- * @brief Execute a c string as a statement-length block of python code with output capture
+ * @brief Execute an interactive statement with output capture
  *
- * @param x pointer to object structure
- * @param code char* python code
- * @return char* captured output (caller must free), or NULL on error
+ * See py_run_captured(). Displays the value of an expression.
  */
 char* py_exec_single_input_with_output(t_py* x, const char* code)
 {
-    // Validate input size
-    size_t code_len = strlen(code);
-    if (code_len > PY_MAX_CODE_SIZE) {
-        py_error(x, "code too large (%zu bytes, max %d)", code_len, PY_MAX_CODE_SIZE);
-        return NULL;
+    return py_run_captured(x, code, "single");
+}
+
+/**
+ * @brief Raise KeyboardInterrupt in running captured code, from any thread
+ *
+ * It arrives at the next Python instruction, so not during a blocking call.
+ */
+void py_interrupt(t_py* x)
+{
+    PyGILState_STATE gstate = PyGILState_Ensure();
+    if (x->p_running) {
+        PyThreadState_SetAsyncExc(x->p_running, PyExc_KeyboardInterrupt);
     }
-
-    PyGILState_STATE gstate;
-    gstate = PyGILState_Ensure();
-
-    PyObject* pval = NULL;
-    PyObject* sys_module = NULL;
-    PyObject* io_module = NULL;
-    PyObject* string_io = NULL;
-    PyObject* old_stdout = NULL;
-    PyObject* old_stderr = NULL;
-    PyObject* getvalue_method = NULL;
-    PyObject* output_obj = NULL;
-    char* output_str = NULL;
-
-    // Import sys and io modules
-    sys_module = PyImport_ImportModule("sys");
-    if (sys_module == NULL) {
-        py_error(x, "failed to import sys module");
-        goto error;
-    }
-
-    io_module = PyImport_ImportModule("io");
-    if (io_module == NULL) {
-        py_error(x, "failed to import io module");
-        goto error;
-    }
-
-    // Create StringIO object
-    PyObject* string_io_class = PyObject_GetAttrString(io_module, "StringIO");
-    if (string_io_class == NULL) {
-        py_error(x, "failed to get StringIO class");
-        goto error;
-    }
-    string_io = PyObject_CallObject(string_io_class, NULL);
-    Py_DECREF(string_io_class);
-    if (string_io == NULL) {
-        py_error(x, "failed to create StringIO object");
-        goto error;
-    }
-
-    // Save old stdout and stderr
-    old_stdout = PyObject_GetAttrString(sys_module, "stdout");
-    old_stderr = PyObject_GetAttrString(sys_module, "stderr");
-
-    // Redirect stdout and stderr to StringIO
-    if (PyObject_SetAttrString(sys_module, "stdout", string_io) < 0) {
-        py_error(x, "failed to redirect stdout");
-        goto error;
-    }
-    if (PyObject_SetAttrString(sys_module, "stderr", string_io) < 0) {
-        py_error(x, "failed to redirect stderr");
-        goto error;
-    }
-
-    // Execute code
-    pval = PyRun_String(code, Py_single_input, x->p_globals, x->p_globals);
-
-    // Restore stdout and stderr (even if execution failed)
-    if (old_stdout) {
-        PyObject_SetAttrString(sys_module, "stdout", old_stdout);
-    }
-    if (old_stderr) {
-        PyObject_SetAttrString(sys_module, "stderr", old_stderr);
-    }
-
-    if (pval == NULL) {
-        // Capture error output from StringIO before reporting error
-        getvalue_method = PyObject_GetAttrString(string_io, "getvalue");
-        if (getvalue_method != NULL) {
-            output_obj = PyObject_CallObject(getvalue_method, NULL);
-            if (output_obj != NULL && PyUnicode_Check(output_obj)) {
-                const char* temp_str = PyUnicode_AsUTF8(output_obj);
-                if (temp_str != NULL) {
-                    output_str = strdup(temp_str);
-                }
-            }
-        }
-        goto error;
-    }
-
-    // Get captured output
-    getvalue_method = PyObject_GetAttrString(string_io, "getvalue");
-    if (getvalue_method == NULL) {
-        py_error(x, "failed to get getvalue method");
-        goto error;
-    }
-
-    output_obj = PyObject_CallObject(getvalue_method, NULL);
-    if (output_obj == NULL) {
-        py_error(x, "failed to call getvalue");
-        goto error;
-    }
-
-    if (PyUnicode_Check(output_obj)) {
-        const char* temp_str = PyUnicode_AsUTF8(output_obj);
-        if (temp_str != NULL) {
-            output_str = strdup(temp_str);
-        }
-    }
-
-    // Cleanup
-    Py_XDECREF(pval);
-    Py_XDECREF(sys_module);
-    Py_XDECREF(io_module);
-    Py_XDECREF(string_io);
-    Py_XDECREF(old_stdout);
-    Py_XDECREF(old_stderr);
-    Py_XDECREF(getvalue_method);
-    Py_XDECREF(output_obj);
     PyGILState_Release(gstate);
+}
 
-    py_log(x, (char*)"py_exec_single_input_with_output");
-    return output_str ? output_str : strdup("");
+/**
+ * @brief Release the GIL if this thread holds it, as inside an outlet call
+ *
+ * @return state for py_relock(), or NULL
+ */
+PyThreadState* py_unlock(void)
+{
+    return (Py_IsInitialized() && PyGILState_Check()) ? PyEval_SaveThread() : NULL;
+}
 
-error:
-    py_handle_error(x, (char*)"py_exec_single_input_with_output");
-    Py_XDECREF(pval);
-    Py_XDECREF(sys_module);
-    Py_XDECREF(io_module);
-    Py_XDECREF(string_io);
-    Py_XDECREF(old_stdout);
-    Py_XDECREF(old_stderr);
-    Py_XDECREF(getvalue_method);
-    Py_XDECREF(output_obj);
-    PyGILState_Release(gstate);
-    return output_str;  // May be NULL or partial output
+void py_relock(PyThreadState* state)
+{
+    if (state) {
+        PyEval_RestoreThread(state);
+    }
 }
 
 
@@ -1683,30 +1596,28 @@ t_max_err py_eval_text(t_py* x, long argc, t_atom* argv, int offset,
 
     co = Py_CompileString(text, x->p_name->s_name, Py_eval_input);
 
-    if (PyErr_ExceptionMatches(PyExc_SyntaxError)) {
+    if (co == NULL && PyErr_ExceptionMatches(PyExc_SyntaxError)) {
         PyErr_Clear();
         co = Py_CompileString(text, x->p_name->s_name, Py_single_input);
         is_eval = 0;
     }
-
-    if (co == NULL) { // can be eval-co or exec-co or NULL here
-        sysmem_freeptr(text);
+    sysmem_freeptr(text);
+    if (co == NULL) {
         goto error;
     }
-    sysmem_freeptr(text);
 
     pval = PyEval_EvalCode(co, x->p_globals, x->p_globals);
+    Py_DECREF(co);
     if (pval == NULL) {
         goto error;
     }
-    Py_DECREF(co);
 
-    if (!is_eval) {
-        // bang for exec-type op
-        PyGILState_Release(gstate);
+    if (is_eval) {
+        py_handle_output(x, outlet, pval); // this decrefs pval
     } else {
-        py_handle_output(x, outlet, pval);
+        Py_DECREF(pval);
     }
+    PyGILState_Release(gstate);
     return MAX_ERR_NONE;
 
 error:
@@ -1743,7 +1654,7 @@ t_max_err py_call(t_py* x, t_symbol* s, long argc, t_atom* argv, void* outlet)
     PyObject* py_args = NULL; // python tuple
 
     // first atom in argv must be a symbol
-    if (argv->a_type != A_SYM) {
+    if (argc < 1 || argv->a_type != A_SYM) {
         py_error(x, (char*)"first atom must be a symbol!");
         goto error;
 
@@ -1776,12 +1687,12 @@ t_max_err py_call(t_py* x, t_symbol* s, long argc, t_atom* argv, void* outlet)
     }
 
     pval = PyObject_CallObject(py_callable, py_args);
-    if (!PyErr_ExceptionMatches(PyExc_TypeError)) {
-        if (pval == NULL) {
-            py_error(x, (char*)"unable to apply callable(*args)");
-            goto error;
-        }
+    if (pval != NULL) {
         goto handle_output;
+    }
+    if (!PyErr_ExceptionMatches(PyExc_TypeError)) {
+        py_error(x, (char*)"unable to apply callable(*args)");
+        goto error;
     }
     PyErr_Clear();
 
@@ -1797,6 +1708,7 @@ handle_output:
     // success cleanup
     Py_XDECREF(py_callable);
     Py_XDECREF(py_argslist);
+    Py_XDECREF(py_args);
     PyGILState_Release(gstate);
     return MAX_ERR_NONE;
 
@@ -1805,6 +1717,7 @@ error:
     // cleanup
     Py_XDECREF(py_callable);
     Py_XDECREF(py_argslist);
+    Py_XDECREF(py_args);
     Py_XDECREF(pval);
     PyGILState_Release(gstate);
     return MAX_ERR_GENERIC;
@@ -1836,7 +1749,7 @@ t_max_err py_assign(t_py* x, t_symbol* s, long argc, t_atom* argv)
         py_log(x, (char*)"s: %s", s->s_name);
 
     // first atom in argv must be a symbol
-    if (argv->a_type != A_SYM) {
+    if (argc < 1 || argv->a_type != A_SYM) {
         py_error(x, (char*)"first atom must be a symbol!");
         goto error;
 
@@ -1866,6 +1779,7 @@ t_max_err py_assign(t_py* x, t_symbol* s, long argc, t_atom* argv)
         py_error(x, (char*)"assign varname to list failed");
         goto error;
     }
+    Py_DECREF(list);
     PyGILState_Release(gstate);
     return MAX_ERR_NONE;
 
@@ -1974,10 +1888,8 @@ t_max_err py_pipe(t_py* x, t_symbol* s, long argc, t_atom* argv, void* outlet)
     long textsize = 0;
     char* text = NULL;
     t_max_err err;
-    PyObject* pipe_pre = NULL;
-    PyObject* pipe_fun = NULL;
+    PyObject* pipe_fun = NULL; // borrowed
     PyObject* pval = NULL;
-    PyObject* pstr = NULL;
 
     err = atom_gettext(argc, argv, &textsize, &text,
                        OBEX_UTIL_ATOM_GETTEXT_DEFAULT);
@@ -1986,36 +1898,16 @@ t_max_err py_pipe(t_py* x, t_symbol* s, long argc, t_atom* argv, void* outlet)
         goto error;
     }
 
-    pipe_pre = PyRun_String(
-        "def __py_maxmsp_pipe(arg):\n"
-        "\targs = arg.split()\n"
-        "\tval = eval(args[0], locals(), globals())\n"
-        "\tfuncs = [eval(f, locals(), globals()) for f in args[1:]]\n"
-        "\tfor f in funcs:\n"
-        "\t\tval = f(val)\n"
-        "\treturn val\n",
-        Py_single_input, x->p_globals, x->p_globals);
-
-    if (pipe_pre == NULL) {
-        py_error(x, (char*)"pipe func is NULL");
-        goto error;
-    }
-
-    pstr = PyUnicode_FromString(text);
-    if (pstr == NULL) {
-        py_error(x, (char*)"cstr -> pyunicode conversion failed");
-        goto error;
-    }
-
-    sysmem_freeptr(text);
-
-    pipe_fun = PyDict_GetItemString(x->p_globals, "__py_maxmsp_pipe");
+    // not defined in p_globals, where the sandbox removes eval
+    pipe_fun = py_support ? PyDict_GetItemString(py_support, "pipe") : NULL;
     if (pipe_fun == NULL) {
-        py_error(x, (char*)"retrieving pipe func from globals failed");
+        sysmem_freeptr(text);
+        py_error(x, (char*)"pipe function not available");
         goto error;
     }
 
-    pval = PyObject_CallFunctionObjArgs(pipe_fun, pstr, NULL);
+    pval = PyObject_CallFunction(pipe_fun, "sO", text, x->p_globals);
+    sysmem_freeptr(text);
 
     if (pval != NULL) {
 
@@ -2032,8 +1924,6 @@ t_max_err py_pipe(t_py* x, t_symbol* s, long argc, t_atom* argv, void* outlet)
             Py_XDECREF(pval);
         }
 
-        Py_XDECREF(pipe_pre);
-        Py_XDECREF(pstr);
         PyGILState_Release(gstate);
         return MAX_ERR_NONE;
     } else {
@@ -2042,8 +1932,6 @@ t_max_err py_pipe(t_py* x, t_symbol* s, long argc, t_atom* argv, void* outlet)
 
 error:
     py_handle_error(x, (char*)"pipe failed");
-    Py_XDECREF(pipe_pre);
-    Py_XDECREF(pstr);
     Py_XDECREF(pval);
     PyGILState_Release(gstate);
     return MAX_ERR_GENERIC;

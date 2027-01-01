@@ -1,5 +1,7 @@
 # zedit Security Hardening Guide
 
+> Historical. It describes the mongoose-based server, removed since. See [SECURITY.md](SECURITY.md).
+
 **Last Updated**: 2025-10-08
 **Status**: ✅ Critical and high-priority fixes implemented in both zedit.c and py.h
 

@@ -258,7 +258,7 @@
 					"numinlets" : 1,
 					"numoutlets" : 0,
 					"patching_rect" : [ 308.0, 13.5, 108.0, 19.0 ],
-					"text" : "click here next ->"
+					"text" : "post the address ->"
 				}
 
 			}
@@ -280,24 +280,8 @@
 					"numoutlets" : 1,
 					"outlettype" : [ "" ],
 					"patching_rect" : [ 418.0, 13.5, 177.0, 22.0 ],
-					"text" : "http://localhost:8000/api/hello",
+					"text" : "url",
 					"textcolor" : [ 0.317647, 0.654902, 0.976471, 1.0 ]
-				}
-
-			}
-, 			{
-				"box" : 				{
-					"fontname" : "Verdana",
-					"fontsize" : 9.0,
-					"hidden" : 1,
-					"id" : "obj-15",
-					"linecount" : 2,
-					"maxclass" : "message",
-					"numinlets" : 2,
-					"numoutlets" : 1,
-					"outlettype" : [ "" ],
-					"patching_rect" : [ 418.0, 48.5, 112.0, 30.0 ],
-					"text" : ";\rmax launchbrowser $1"
 				}
 
 			}
@@ -309,7 +293,7 @@
 					"numinlets" : 1,
 					"numoutlets" : 0,
 					"patching_rect" : [ 157.0, 13.5, 78.0, 43.0 ],
-					"text" : "<- click here after starting webserver"
+					"text" : "<- start the webserver and edit in the browser"
 				}
 
 			}
@@ -331,24 +315,8 @@
 					"numoutlets" : 1,
 					"outlettype" : [ "" ],
 					"patching_rect" : [ 23.0, 13.5, 132.0, 22.0 ],
-					"text" : "http://localhost:8000",
+					"text" : "open",
 					"textcolor" : [ 0.317647, 0.654902, 0.976471, 1.0 ]
-				}
-
-			}
-, 			{
-				"box" : 				{
-					"fontname" : "Verdana",
-					"fontsize" : 9.0,
-					"hidden" : 1,
-					"id" : "obj-58",
-					"linecount" : 2,
-					"maxclass" : "message",
-					"numinlets" : 2,
-					"numoutlets" : 1,
-					"outlettype" : [ "" ],
-					"patching_rect" : [ 23.0, 48.5, 112.0, 30.0 ],
-					"text" : ";\rmax launchbrowser $1"
 				}
 
 			}
@@ -627,7 +595,7 @@
 			}
 , 			{
 				"patchline" : 				{
-					"destination" : [ "obj-58", 0 ],
+					"destination" : [ "obj-1", 0 ],
 					"hidden" : 1,
 					"source" : [ "obj-28", 0 ]
 				}
@@ -643,7 +611,7 @@
 			}
 , 			{
 				"patchline" : 				{
-					"destination" : [ "obj-15", 0 ],
+					"destination" : [ "obj-1", 0 ],
 					"hidden" : 1,
 					"source" : [ "obj-3", 0 ]
 				}

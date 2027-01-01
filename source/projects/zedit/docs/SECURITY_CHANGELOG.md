@@ -1,5 +1,7 @@
 # Security Changelog
 
+> Historical. It describes the mongoose-based server, removed since. See [SECURITY.md](SECURITY.md).
+
 This document tracks all security-related changes made to the zedit project and py.h library.
 
 ## 2025-10-08 (Part 3) - Sandboxing Enabled by Default

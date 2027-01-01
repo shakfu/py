@@ -2,19 +2,35 @@ import { EditorView, basicSetup } from "codemirror";
 import { python } from "@codemirror/lang-python";
 import { oneDark } from "@codemirror/theme-one-dark";
 
-// Global auth token
-let authToken = null;
+// The address opened by [zedit] carries a one-time login code in its fragment,
+// which browsers never send. Trade it for the token, kept for reloads of this tab.
+const NO_TOKEN = "Not authenticated: send 'open' to [zedit] to open this page";
+const LOGIN_FAILED =
+    "This address was already used or has expired: send 'open' to [zedit] again.\n" +
+    "If you did not use it, another program did: send 'start', then 'open'.";
+let authToken = sessionStorage.getItem("zedit-token");
 
-// Fetch auth token on load
-fetch("/api/auth")
-    .then((response) => response.json())
-    .then((data) => {
-        authToken = data.token;
-        console.log("Authentication token received");
+const loginCode = new URLSearchParams(location.hash.slice(1)).get("code");
+if (loginCode) {
+    history.replaceState(null, "", location.pathname);
+    authToken = null;
+    sessionStorage.removeItem("zedit-token");
+    fetch("/api/login", {
+        method: "POST",
+        body: JSON.stringify({ code: loginCode }),
     })
-    .catch((error) => {
-        console.error("Failed to fetch auth token:", error);
-    });
+        .then((response) => {
+            if (!response.ok) {
+                throw new Error(LOGIN_FAILED);
+            }
+            return response.json();
+        })
+        .then((json) => {
+            authToken = json.token;
+            sessionStorage.setItem("zedit-token", authToken);
+        })
+        .catch((error) => display_output(error.message, true));
+}
 
 let editor = new EditorView({
     extensions: [basicSetup, python(), oneDark],
@@ -82,7 +98,7 @@ open_btn.addEventListener("click", openCode);
 
 function saveCode() {
     if (!authToken) {
-        log_msg("Error: Not authenticated");
+        log_msg(NO_TOKEN);
         return;
     }
 
@@ -95,7 +111,7 @@ function saveCode() {
 
         headers: {
             "Content-type": "application/json; charset=UTF-8",
-            "X-Auth-Token": authToken,
+            Authorization: "Bearer " + authToken,
         },
     })
         .then((response) => {
@@ -125,7 +141,7 @@ save_btn.addEventListener("click", saveCode);
 
 function runCode() {
     if (!authToken) {
-        log_msg("Error: Not authenticated");
+        log_msg(NO_TOKEN);
         return;
     }
 
@@ -138,7 +154,7 @@ function runCode() {
 
         headers: {
             "Content-type": "application/json; charset=UTF-8",
-            "X-Auth-Token": authToken,
+            Authorization: "Bearer " + authToken,
         },
     })
         .then((response) => {
@@ -197,7 +213,7 @@ $(function () {
 
     let repl_send = function (line, term) {
         if (!authToken) {
-            term.error("Error: Not authenticated");
+            term.error(NO_TOKEN);
             return;
         }
 
@@ -220,7 +236,7 @@ $(function () {
                     }),
                     headers: {
                         "Content-type": "application/json; charset=UTF-8",
-                        "X-Auth-Token": authToken,
+                        Authorization: "Bearer " + authToken,
                     },
                 })
                     .then((response) => {
@@ -275,7 +291,7 @@ $(function () {
 
             headers: {
                 "Content-type": "application/json; charset=UTF-8",
-                "X-Auth-Token": authToken,
+                Authorization: "Bearer " + authToken,
             },
         })
             .then((response) => {
@@ -291,70 +307,9 @@ $(function () {
     };
 
     $("#terminal").terminal(
-        [
-            {
-                hello: function (what) {
-                    this.echo(
-                        "Hello, " + what + ". Wellcome to this terminal."
-                    );
-                },
-
-                cat: function (width, height) {
-                    return $(
-                        '<img src="https://placekitten.com/' +
-                            width +
-                            "/" +
-                            height +
-                            '">'
-                    );
-                },
-
-                title: function () {
-                    return fetch("https://terminal.jcubic.pl")
-                        .then((r) => r.text())
-                        .then(
-                            (html) => html.match(/<title>([^>]+)<\/title>/)[1]
-                        );
-                },
-
-                // opts like argument parsing (-a / --a)
-                demo: function (...args) {
-                    const options = $.terminal.parse_options(args);
-                    return options;
-                },
-
-                clear: function () {
-                    this.clear;
-                },
-
-                py: {
-                    eval: function (arg) {},
-                    exec: function (arg) {},
-                    run: function (arg) {},
-                    load: function (arg) {},
-                    save: function (arg) {},
-                },
-
-                name: function (name) {
-                    this.push(
-                        function (last_name) {
-                            if (last_name) {
-                                this.echo(
-                                    "Your name is " + name + " " + last_name
-                                ).pop();
-                            }
-                        },
-                        {
-                            prompt: "last name: ",
-                        }
-                    );
-                },
-            },
-            function (command) {
-                repl_send(command, this);
-                console.log(command);
-            },
-        ],
+        function (command) {
+            repl_send(command, this);
+        },
         {
             keymap: {
                 "CTRL-C": function (e, original) {
@@ -385,7 +340,7 @@ $(function () {
                             headers: {
                                 "Content-type":
                                     "application/json; charset=UTF-8",
-                                "X-Auth-Token": authToken,
+                                Authorization: "Bearer " + authToken,
                             },
                         })
                             .then((response) => {
@@ -411,7 +366,7 @@ $(function () {
             },
             checkArity: false,
             completion: true,
-            greetings: "Python 3.11.3\n",
+            greetings: "Python\n",
             prompt: ">>> ",
         }
     );

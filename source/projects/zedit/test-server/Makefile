@@ -1,33 +1,25 @@
-# Makefile for standalone test server
-# No Max/MSP dependencies - just Python + Mongoose
+# Standalone server for the web interface: Python and zedit_web.c, without Max
 
-PYTHON_CONFIG ?= python3.13-config
-PYTHON_CFLAGS := $(shell $(PYTHON_CONFIG) --includes)
-PYTHON_LDFLAGS := $(shell $(PYTHON_CONFIG) --ldflags --embed 2>/dev/null || $(PYTHON_CONFIG) --ldflags)
+PYTHON_CONFIG ?= python3-config
+BUILD ?= .
+SPORE = ../../../thirdparty/spore
 
-CC = gcc
-CFLAGS = -Wall -Wextra -O2 -I../ $(PYTHON_CFLAGS)
-LDFLAGS = $(PYTHON_LDFLAGS)
+CFLAGS = -Wall -Wextra -O2 -I.. -I$(SPORE)/include $(shell $(PYTHON_CONFIG) --includes)
+LDFLAGS = $(shell $(PYTHON_CONFIG) --ldflags --embed)
 
-TARGET = test-server
-SOURCES = test-server.c ../mongoose.c
-OBJECTS = $(SOURCES:.c=.o)
+TARGET = $(BUILD)/test-server
+SOURCES = test-server.c ../zedit_web.c $(addprefix $(SPORE)/src/, buf.c http.c json.c server.c static.c)
+HEADERS = ../zedit_web.h $(wildcard $(SPORE)/include/*.h $(SPORE)/src/*.h)
 
 all: $(TARGET)
-	@echo ""
-	@echo "Test server built!"
-	@echo "Run: ./$(TARGET)"
 
-$(TARGET): $(OBJECTS)
-	$(CC) $(OBJECTS) $(LDFLAGS) -o $(TARGET)
-
-%.o: %.c
-	$(CC) $(CFLAGS) -c $< -o $@
+$(TARGET): $(SOURCES) $(HEADERS)
+	$(CC) $(CFLAGS) $(SOURCES) $(LDFLAGS) -o $@
 
 clean:
-	rm -f $(OBJECTS) $(TARGET)
+	rm -f $(TARGET)
 
 run: $(TARGET)
-	./$(TARGET)
+	$(TARGET)
 
 .PHONY: all clean run
