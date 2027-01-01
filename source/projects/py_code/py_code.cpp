@@ -5,8 +5,10 @@
 
 #include "mxcode/max/mxcode.h"
 
+#include "../py/py_editor_abi.h"
 #include "core/python_env.h"
 #include "mxcode/core/paths.h"
+#include "mxcode/max/platform/filedialog.h"
 #include "lsp/client.h"
 #include "lsp/process.h"
 #include "py_syntax.h"
@@ -62,6 +64,11 @@ class Python : public Language {
 
 	Syntax &syntax() override { return mSyntax; }
 	void emit(const std::string &code, const EvalSpan &span, EvalMode mode, int action) override;
+	bool key(long keycode, bool cmd, bool shift, bool alt) override;
+	std::vector<Action> actions() override;
+	void action(int id) override;
+	std::string title_name() override;
+	std::string hint() override;
 	std::string title_right() override;
 	std::vector<StatusPart> status() override;
 	std::vector<Mark> marks() override;
@@ -76,12 +83,26 @@ class Python : public Language {
 	void lsp_open();
 	void lsp_check();
 
+	/* The editor window of py (py_editor_abi.h). */
+	void editor_set(const py_editor_state &s);
+	bool modified();
+
   private:
+	bool runs() const { return !mOwned || (mButtons & EDITOR_RUN); }
+	void notify_owner(long event, const std::string &text, const char *path = nullptr);
+
 	t_py_code *px() const { return (t_py_code *)x; }
 	bool lsp_ready() const { return mDoc && mDoc->state() == lsp::State::Ready; }
 	static Python *of(t_mxcode *x) { return static_cast<Python *>(x->lang); }
 	static void sync_tick(t_mxcode *x);
 	static void sig_tick(t_mxcode *x);
+
+	bool mOwned = false;
+	long mButtons = 0;
+	std::string mName, mSaved; /* title, and the text as last saved */
+	bool mUnsaved = false;     /* modified before the window opened: mSaved is not the saved text */
+	int mModifiedRev = -1;
+	bool mModified = false; /* at mModifiedRev */
 
 	pyc::PySyntax mSyntax;
 	std::shared_ptr<lsp::Document> mDoc;
@@ -135,10 +156,88 @@ Python::~Python() {
 void Python::emit(const std::string &code, const EvalSpan &span, EvalMode mode, int action) {
 	const std::string src = dedent(code);
 	const bool expr = mSyntax.is_expression(src);
+	if (mOwned) {
+		notify_owner(expr ? EDITOR_EVAL : EDITOR_EXEC, src);
+		return;
+	}
 	t_atom a;
 	atom_setsym(&a, gensym(src.c_str()));
 	outlet_anything((t_outlet *)x->outlet, gensym(expr ? "eval" : "exec"), 1, &a);
 }
+
+/* ---- the editor window of py ---- */
+
+void Python::editor_set(const py_editor_state &s) {
+	mButtons = s.buttons;
+	mName = s.name ? s.name : "";
+	if (!lsp::supported())
+		x->statusbar = 0; /* it shows only language server messages */
+	if (s.text)
+		replace_text(x, s.text, mOwned); /* a new window has nothing to undo */
+	mOwned = true;
+	mSaved = x->st->ed.text();
+	mUnsaved = s.modified != 0;
+	mModifiedRev = -1;
+	redraw(x);
+}
+
+bool Python::modified() {
+	const Editor &ed = x->st->ed;
+	if (mModifiedRev != ed.revision()) {
+		mModified = mUnsaved || ed.text() != mSaved;
+		mModifiedRev = ed.revision();
+	}
+	return mModified;
+}
+
+void Python::notify_owner(long event, const std::string &text, const char *path) {
+	py_editor_event e = {event, text.c_str(), path};
+	object_notify(x, gensym("editor_event"), &e);
+}
+
+void Python::action(int id) {
+	if (id != EDITOR_SAVE_AS) {
+		notify_owner(id, x->st->ed.text());
+		return;
+	}
+	t_mxcode *box = x;
+	const long box_id = x->st->id;
+	const std::string path = save_dialog("untitled.py", "py");
+	if (!path.empty() && find_box(box_id) == box) /* not freed while the dialog was up */
+		notify_owner(id, x->st->ed.text(), path.c_str());
+}
+
+std::vector<Action> Python::actions() {
+	std::vector<Action> out;
+	auto add = [&](int id, const char *label, bool enabled) {
+		if (mButtons & id)
+			out.push_back(Action{id, label, enabled});
+	};
+	add(EDITOR_SAVE, "Save", modified());
+	add(EDITOR_SAVE_AS, "Save As...", x->st->ed.length() > 0);
+	add(EDITOR_LOAD, "Load...", true);
+	add(EDITOR_REVERT, "Revert", true); /* also reads a file changed elsewhere */
+	add(EDITOR_RUN, "Run", true);
+	return out;
+}
+
+bool Python::key(long keycode, bool cmd, bool shift, bool alt) {
+	if (mOwned && cmd && !shift && !alt && (keycode == 's' || keycode == 'S')) {
+		for (const Action &a : actions())
+			if (a.enabled && (a.id == EDITOR_SAVE || a.id == EDITOR_SAVE_AS))
+				queue_action(x, a.id);
+		return true;
+	}
+	return runs() && Language::key(keycode, cmd, shift, alt);
+}
+
+std::string Python::title_name() {
+	if (!mOwned)
+		return Language::title_name();
+	return modified() ? mName + " *" : mName;
+}
+
+std::string Python::hint() { return runs() ? Language::hint() : ""; }
 
 /* ---- title, status, diagnostics ---- */
 
@@ -328,7 +427,19 @@ static t_max_err lsp_set(t_py_code *x, void *attr, long argc, t_atom *argv) {
 	return MAX_ERR_NONE;
 }
 
+static void *editor_set(t_mxcode *x, const py_editor_state *s) {
+	static_cast<Python *>(x->lang)->editor_set(*s);
+	return (void *)(t_ptr_int)PY_EDITOR_ABI;
+}
+
+static void editor_get(t_mxcode *x, py_editor_state *s) {
+	s->text = x->st->ed.text().c_str();
+	s->modified = static_cast<Python *>(x->lang)->modified();
+}
+
 static void init(t_class *c) {
+	class_addmethod(c, (method)editor_set, "editor_set", A_CANT, 0);
+	class_addmethod(c, (method)editor_get, "editor_get", A_CANT, 0);
 	CLASS_ATTR_SYM(c, "lsp", 0, t_py_code, lsp);
 	CLASS_ATTR_LABEL(c, "lsp", 0, "Language Server");
 	CLASS_ATTR_CATEGORY(c, "lsp", 0, "Behavior");

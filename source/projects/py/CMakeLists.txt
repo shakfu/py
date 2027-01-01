@@ -14,6 +14,7 @@ set(API_C_FILE ${CMAKE_CURRENT_SOURCE_DIR}/api.c)
 
 set(PROJECT_SOURCE
 	${CMAKE_CURRENT_SOURCE_DIR}/py.c
+	${CMAKE_CURRENT_SOURCE_DIR}/py_editor.c
 	$<$<BOOL:${INCLUDE_API_MODULE}>:${API_C_FILE}>
 )
 
@@ -73,6 +74,17 @@ if(INCLUDE_API_MODULE)
 	)
 endif()
 
+# clocking, sequencer and music: py_init adds this folder to sys.path.
+set(MODULES_DIR $<TARGET_BUNDLE_DIR:${PROJECT_NAME}>/Contents/Resources/modules)
+add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
+	COMMAND ${CMAKE_COMMAND} -E make_directory ${MODULES_DIR}
+	COMMAND ${CMAKE_COMMAND} -E copy_if_different
+		${CMAKE_CURRENT_SOURCE_DIR}/modules/clocking.py
+		${CMAKE_CURRENT_SOURCE_DIR}/modules/music.py
+		${CMAKE_CURRENT_SOURCE_DIR}/modules/sequencer.py
+		${MODULES_DIR}
+)
+
 # api.pyi must match api.pyx; skipped (77) without Cython.
 find_program(CYTHON_PROGRAM cython)
 if(CYTHON_PROGRAM)
@@ -88,11 +100,18 @@ find_program(PY_TEST_PYTHON python3)
 if(PY_TEST_PYTHON)
 	add_test(NAME py_repl_support
 		COMMAND ${PY_TEST_PYTHON} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_py_repl_support.py)
+	add_test(NAME py_modules
+		COMMAND ${PY_TEST_PYTHON} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_module_tests.py)
 endif()
 
 # py.c's A_CANT repl methods against embedded CPython; skipped (77) without python3-config
 add_test(NAME py_repl_harness
 	COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tests/repl_harness/run.sh ${CMAKE_CURRENT_BINARY_DIR}/repl_harness)
 set_tests_properties(py_repl_harness PROPERTIES SKIP_RETURN_CODE 77)
+
+# py.c and api.c in a fake Max; skipped (77) without python3-config
+add_test(NAME py_host_harness
+	COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tests/host_harness/run.sh ${CMAKE_CURRENT_BINARY_DIR}/host_harness)
+set_tests_properties(py_host_harness PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/../../max-sdk-base/script/max-posttarget.cmake)

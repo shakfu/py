@@ -21,7 +21,7 @@ Extension Classes:
 - Patcher: wrapper for Max patchers
 - Box: wrapper for Max boxes/objects
 - Path: wrapper for Max path handling
-- Clock: wrapper for Max t_clock objects (tempo-independent scheduling)
+- Clock: call a function after a delay (tempo-independent scheduling)
 - ITM: wrapper for Max ITM objects (tempo-based scheduling and transport)
 - TimeObject: wrapper for Max time objects (high-level tempo-based scheduling)
 - PyExternal: wrapper for the `py` external
@@ -1776,6 +1776,9 @@ class Outlet:
             owner: Owner object (MaxObject or pointer as int)
             type_str: Type string for the outlet (e.g., None for generic)
         """
+        ...
+    def _release(self):
+        """Called when the object that has the outlet is deleted."""
         ...
     def is_null(self) -> bool:
         """Check if outlet pointer is null."""
@@ -3588,24 +3591,31 @@ class Array(Object):
 
 
 class Clock:
-    """A wrapper class for Max t_clock objects.
+    """Call a Python function after a delay, on the main thread.
 
-    Clocks are used for tempo-independent scheduling in Max.
+    With Overdrive on, the call can be later than the delay: a clock ticks on the
+    scheduler thread and the call waits for the main thread. To send messages on
+    time, use schedule(). The Clock stops when its `py` object is deleted.
     """
+    @property
+    def callback(self) -> object: ...
     def __init__(self, owner=..., callback=...):
         """Create a new Clock object.
 
         Args:
-            owner: Owner object (MaxObject or None)
-            callback: Callback function (not yet implemented)
+            owner: unused, kept for compatibility; or the callback, if it is the only argument
+            callback: function called without arguments
         """
         ...
     def delay(self, delay_ms):
-        """Schedule the clock to execute after a delay.
+        """Call the callback once, after a delay. Replaces a delay that is still running.
 
         Args:
             delay_ms: Delay in milliseconds (int or float)
         """
+        ...
+    def fdelay(self, delay_ms):
+        """Same as delay()."""
         ...
     def unset(self):
         """Cancel the scheduled execution of this clock."""
@@ -3619,6 +3629,31 @@ class Clock:
         """
         ...
     def __repr__(self): ...
+
+
+def clock_getftime() -> float:
+    """Get the scheduler time in milliseconds, as schedule() takes it."""
+    ...
+
+
+def schedule(time: float, outlet: Outlet, message: str, *args):
+    """Send a message out of an outlet at a scheduler time.
+
+    Max sends it without running Python, so a busy script does not delay it. With
+    Overdrive off, Max sends it from the main thread, which Python can block.
+
+    Args:
+        time: scheduler time in milliseconds, from clock_getftime(); past times are sent at once
+        outlet: the Outlet from get_outlet()
+        message: "bang", "int", "float", "list" or any other message name
+        args: int, float or str arguments
+    """
+    ...
+
+
+def unschedule(outlet: Outlet) -> int:
+    """Drop the scheduled messages of an outlet. Returns how many there were."""
+    ...
 
 
 class ITM:
@@ -3660,6 +3695,12 @@ class ITM:
     @property
     def state(self):
         """Get the transport state (0 = stopped, non-zero = running)."""
+        ...
+    def getstate(self):
+        """Same as `state`."""
+        ...
+    def getticks(self):
+        """Same as `ticks`."""
         ...
     @property
     def is_running(self):
@@ -4148,6 +4189,28 @@ def out(obj: object):
 
 def out2(obj: object):
     """Send an object to the outlet."""
+    ...
+
+
+def get_outlet() -> Outlet:
+    """Get the left outlet of the calling `py` object, for schedule().
+
+    Its pointer() is 0 after the object is deleted.
+    """
+    ...
+
+
+def preset_store(message: str, *args):
+    """Save a message in the [preset] that is storing. Recall sends it to the `py` object.
+
+    Only for the code of @onpreset.
+
+        preset_store("exec", f"x = {x!r}")
+
+    Args:
+        message: a message `py` understands
+        args: at most 29 int, float or str arguments; [preset] keeps 32 bits of an int
+    """
     ...
 
 

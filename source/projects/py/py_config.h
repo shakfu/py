@@ -74,12 +74,15 @@
 /**
  * @brief Default maximum execution time (milliseconds)
  *
- * Maximum time allowed for Python code execution before timeout.
- * Set to 0 to disable timeout checking.
+ * Code that runs longer is stopped with CodeTimeout. 0: no limit. The default is
+ * 0 because a limit also stops long imports and computations that work today.
  *
  * This can be overridden per-object using the @max_execution_time attribute.
  */
-#define PY_DEFAULT_MAX_EXECUTION_TIME 5000
+#define PY_DEFAULT_MAX_EXECUTION_TIME 0
+
+/** @brief The largest @max_execution_time: a day, in ms */
+#define PY_MAX_TIME_LIMIT 86400000
 
 /*--------------------------------------------------------------------------*/
 /* Code Validation Configuration */
@@ -395,7 +398,7 @@ static const char* PY_UNSAFE_MODULES[] = {
     #define PY_DEFAULT_SECURITY_MODE 1
     #define PY_DEFAULT_RESTRICT_IMPORTS 0
     #define PY_DEFAULT_RESTRICT_FILE_ACCESS 0
-    #define PY_DEFAULT_MAX_EXECUTION_TIME 5000
+    #define PY_DEFAULT_MAX_EXECUTION_TIME 0
 
     #pragma message("Using BALANCED security preset: Moderate restrictions (default)")
 #endif

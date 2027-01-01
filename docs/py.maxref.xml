@@ -70,6 +70,21 @@
 			<description>Debug mode. Switch on/off debug logging of the py object to the console. </description>
 		</attribute>
 
+		<attribute name='max_execution_time' get='1' set='1' type='long' size='1' >
+			<digest>Stop code that runs longer (ms) </digest>
+			<description>Stop code that runs longer than this many milliseconds. 0 is no limit. It cannot interrupt one long call in C. This option is saved. </description>
+		</attribute>
+
+		<attribute name='fn' get='1' set='1' type='symbol' size='1' >
+			<digest>Function to call with numbers </digest>
+			<description>Name of a python function to call with incoming ints, floats and lists of numbers. Without it, they go to the active cached function. This option is saved. </description>
+		</attribute>
+
+		<attribute name='onpreset' get='1' set='1' type='symbol' size='1' >
+			<digest>Code to run when [preset] stores </digest>
+			<description>Python code to run when a connected <o>preset</o> stores. It calls api.preset_store() with the message that recall sends back. This option is saved. </description>
+		</attribute>
+
 	</attributelist>
 
 	<!--MESSAGES-->

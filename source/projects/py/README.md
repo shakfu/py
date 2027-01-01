@@ -112,7 +112,8 @@ make        # Build externals
 | `cachefile <path>` | Cache function from file | `cachefile fib.py` |
 | `clear_cache` | Clear all cached functions | `clear_cache` |
 | `set_function <name>` | Set active function for int/float | `set_function square` |
-| `int <value>` | Call active cached function | `int 10` |
+| `int <value>` | Call the `@fn` function, or the active cached one | `int 10` |
+| `list <numbers>` | The same, with several arguments | `1 2 3` |
 
 ### Simple Examples
 
@@ -134,6 +135,65 @@ make        # Build externals
 ```text
 [import random(
 [eval random.randint(1, 10)( → [7]
+```
+
+## Calling a Function with Numbers
+
+`@fn <name>` sends incoming ints, floats and lists of numbers to a function in the object's namespace. The name is looked up at each call, so a new definition takes effect at once. Lists that contain symbols are still run as code.
+
+```text
+[py @fn add]
+[exec "def add(a, b): return a + b"(
+[10 20( -> 30
+```
+
+Without `@fn`, numbers go to the active cached function (next section). `set_function` clears `@fn`.
+
+## Time Limit
+
+`@max_execution_time <ms>` stops code that runs longer. It raises `CodeTimeout`, which `except Exception` does not catch. 0, the default, is no limit. The limit covers messages, the editor, `py_repl` and `api.Clock` callbacks, and includes the time of objects that the code sends to. It cannot interrupt one long call in C, such as a large NumPy operation.
+
+## Timing
+
+`api.schedule` sends a message at a scheduler time. Max sends it without running Python, so a busy script does not delay it. Turn on Options > Overdrive.
+
+```python
+import api
+
+outlet = api.get_outlet()
+now = api.clock_getftime()
+api.schedule(now + 250, outlet, "list", 60, 100)
+api.unschedule(outlet)      # drop what is not sent yet
+```
+
+Three modules build on it. Their docstrings describe the options.
+
+- `clocking`: `Metro` calls a function for each step, 100 ms ahead.
+- `sequencer`: `Pattern` holds notes, chords and rests.
+- `music`: scales, chords and note names.
+
+```python
+import api, clocking, sequencer
+
+outlet = api.get_outlet()
+pattern = sequencer.Pattern([60, None, 63, [67, 70]])
+metro = clocking.Metro(lambda n, time: pattern.play(n, time, metro, outlet), bpm=120)
+metro.start()               # metro.stop() stops it
+```
+
+`api.Clock(callback)` calls a function after `delay(ms)`, on the main thread. Keep a reference to it: an unreferenced `Clock` is freed and does not call. Clocks and scheduled messages stop when their `py` object is deleted.
+
+## Presets
+
+`@onpreset <code>` runs when a connected `[preset]` stores. The code calls `api.preset_store` with the message that recall sends back:
+
+```python
+def save():
+    api.preset_store("exec", f"x = {x!r}")
+```
+
+```text
+[py @onpreset save()]
 ```
 
 ## Function Caching and Memoization
@@ -354,7 +414,7 @@ api.send("myslider", "set", 127)
 
 **Built-in Code Editor:**
 
-- Double-click `py` object to open editor
+- Double-click `py` object to open the `py_code` editor, with Save, Load, Revert and Run buttons; without `py_code`, Max's text editor opens
 - `read <file>` - Load file into editor
 - `load <file>` - Load and execute file
 - `run` - Execute current editor content

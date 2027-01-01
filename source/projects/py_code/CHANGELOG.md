@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Added `editor_set` and `editor_get`, with which `py` uses a `py_code` box as its double-click editor: Save, Load, Revert and Run buttons, Cmd-S, and Shift-Return to run a line in the `py` object. Interface: `py/py_editor_abi.h`.
+
 - Added `core/scroll.{h,cpp}`: `Layout`'s scroll and scroll bar as `pyc::Scroll`, which `Layout` forwards to. `py_repl` scrolls two `Layout`s with one `Scroll`, so the scroll math exists once.
 
 - Added a Language Server Protocol client. `@lsp` names the server command (default `auto`: the first of `pylsp`, `basedpyright-langserver`, `pyright-langserver`, `jedi-language-server`, `ty` found on the login-shell `PATH`); empty turns it off. Boxes with the same command and root share one server process. The server starts through the login shell because Max launched from the Dock has a minimal `PATH`.

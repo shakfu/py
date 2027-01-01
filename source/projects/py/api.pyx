@@ -19,7 +19,7 @@ Extension Classes:
 - Patcher: wrapper for Max patchers
 - Box: wrapper for Max boxes/objects
 - Path: wrapper for Max path handling
-- Clock: wrapper for Max t_clock objects (tempo-independent scheduling)
+- Clock: call a function after a delay (tempo-independent scheduling)
 - ITM: wrapper for Max ITM objects (tempo-based scheduling and transport)
 - TimeObject: wrapper for Max time objects (high-level tempo-based scheduling)
 - PyExternal: wrapper for the `py` external
@@ -65,7 +65,7 @@ see: `py-js/source/projects/py/api.md` for further details
 # imports
 
 import pathlib
-from math import prod as product
+from math import isfinite, prod as product
 from collections import namedtuple
 from typing import Optional
 
@@ -144,10 +144,11 @@ cdef extern from "Python.h":
 
 
 cdef px.t_py* caller_py_object() except NULL:
-    """Return the py object whose namespace is calling, else the newest py object.
+    """Return the py object whose namespace is calling, else the one whose code runs.
 
     Each py object runs in a module named after its registered name. Code in a
-    separately imported module has no such link, so it falls back to the newest.
+    separately imported module has no such link, so it gets the object whose message
+    or Clock led to it. A Python thread has none: there it is the newest object.
     """
     cdef PyObject* frame_globals = PyEval_GetGlobals() # borrowed
     cdef mx.t_object* obj = NULL
@@ -158,6 +159,9 @@ cdef px.t_py* caller_py_object() except NULL:
             obj = <mx.t_object*>mx.object_findregistered(mx.CLASS_BOX, str_to_sym(name))
             if obj is not NULL and mx.object_classname(obj) == mx.gensym("py"):
                 return <px.t_py*>obj
+    x = px.py_running_object()
+    if x is not NULL:
+        return x
     x = <px.t_py*>px.py_get_object_ref()
     if x is NULL:
         raise RuntimeError("no py object is available")
@@ -4768,10 +4772,12 @@ cdef class Outlet:
 
     cdef void *ptr
     cdef bint ptr_owner
+    cdef bint tracked # from get_outlet(): cleared when the py object is deleted
 
     def __cinit__(self):
         self.ptr = NULL
         self.ptr_owner = False
+        self.tracked = False
 
     def __repr__(self) -> str:
         if self.ptr is not NULL:
@@ -4816,6 +4822,10 @@ cdef class Outlet:
 
         self.ptr = mx.outlet_new(owner_ptr, c_type_str)
         self.ptr_owner = True
+
+    def _release(self):
+        """Called when the object that has the outlet is deleted."""
+        self.ptr = NULL
 
     def is_null(self) -> bool:
         """Check if outlet pointer is null."""
@@ -8198,73 +8208,58 @@ cdef public mx.t_max_err py_hello(px.t_py* x, mx.t_symbol* s, long argc, mx.t_at
 # api.Clock
 
 cdef class Clock:
-    """A wrapper class for Max t_clock objects.
+    """Call a Python function after a delay, on the main thread.
 
-    Clocks are used for tempo-independent scheduling in Max.
+    With Overdrive on, the call can be later than the delay: a clock ticks on the
+    scheduler thread and the call waits for the main thread. To send messages on
+    time, use schedule(). The Clock stops when its `py` object is deleted.
     """
 
-    cdef mx.t_clock* ptr
-    cdef object owner
-    cdef object callback
-    cdef bint ptr_owner
+    cdef px.py_clock* ptr
+    cdef readonly object callback
 
     def __cinit__(self):
         self.ptr = NULL
-        self.owner = None
-        self.callback = None
-        self.ptr_owner = False
 
     def __dealloc__(self):
-        if self.ptr is not NULL and self.ptr_owner:
-            mx.freeobject(<mx.t_object*>self.ptr)
+        if self.ptr is not NULL:
+            px.py_clock_free(self.ptr)
             self.ptr = NULL
 
     def __init__(self, owner=None, callback=None):
         """Create a new Clock object.
 
         Args:
-            owner: Owner object (MaxObject or None)
-            callback: Callback function (not yet implemented)
+            owner: unused, kept for compatibility; or the callback, if it is the only argument
+            callback: function called without arguments
         """
-        cdef mx.t_object* c_owner = NULL
-
-        self.owner = owner
+        if callback is None:
+            callback = owner
+        if not callable(callback):
+            raise TypeError("Clock: callback must be callable")
         self.callback = callback
-
-        if isinstance(owner, MaxObject):
-            c_owner = (<MaxObject?>owner).ptr
-
-        # Note: callback handling requires additional infrastructure
-        self.ptr = <mx.t_clock*>mx.clock_new(<void*>c_owner, NULL)
-        self.ptr_owner = True
-
-    @staticmethod
-    cdef Clock from_ptr(mx.t_clock* ptr):
-        """Create a Clock wrapper from an existing pointer."""
-        cdef Clock clock = Clock.__new__(Clock)
-        clock.ptr = ptr
-        clock.ptr_owner = False
-        return clock
+        if self.ptr is NULL:
+            self.ptr = px.py_clock_new(caller_py_object(), <PyObject*>self)
+            if self.ptr is NULL:
+                raise MemoryError("could not create a clock")
 
     def delay(self, delay_ms):
-        """Schedule the clock to execute after a delay.
+        """Call the callback once, after a delay. Replaces a delay that is still running.
 
         Args:
             delay_ms: Delay in milliseconds (int or float)
         """
-        if self.ptr is NULL:
-            raise RuntimeError("Clock is not initialized")
+        if self.ptr is NULL or px.py_clock_delay(self.ptr, <double>delay_ms) != 0:
+            raise RuntimeError("Clock: its py object was deleted")
 
-        if isinstance(delay_ms, float):
-            mx.clock_fdelay(<void*>self.ptr, <double>delay_ms)
-        else:
-            mx.clock_delay(<void*>self.ptr, <long>delay_ms)
+    def fdelay(self, delay_ms):
+        """Same as delay()."""
+        self.delay(delay_ms)
 
     def unset(self):
         """Cancel the scheduled execution of this clock."""
-        if self.ptr is NULL:
-            raise RuntimeError("Clock is not initialized")
-        mx.clock_unset(<void*>self.ptr)
+        if self.ptr is not NULL:
+            px.py_clock_unset(self.ptr)
 
     @staticmethod
     def gettime():
@@ -8273,12 +8268,53 @@ cdef class Clock:
         Returns:
             Current time in milliseconds as a float
         """
-        cdef double time = 0.0
-        mx.clock_getftime(&time)
-        return time
+        return clock_getftime()
 
     def __repr__(self):
         return f"<Clock at 0x{<uintptr_t>self.ptr:x}>"
+
+
+def clock_getftime() -> float:
+    """Get the scheduler time in milliseconds, as schedule() takes it."""
+    cdef double time = 0.0
+    mx.clock_getftime(&time)
+    return time
+
+
+cdef void* schedulable(Outlet outlet) except NULL:
+    """Return the pointer of an outlet that is cleared when its object is deleted."""
+    if outlet is None or not outlet.tracked:
+        raise TypeError("needs the Outlet that get_outlet() returns")
+    if outlet.ptr is NULL:
+        raise ValueError("Outlet is null: its py object was deleted")
+    return outlet.ptr
+
+
+def schedule(double time, Outlet outlet, str message, *args):
+    """Send a message out of an outlet at a scheduler time.
+
+    Max sends it without running Python, so a busy script does not delay it. With
+    Overdrive off, Max sends it from the main thread, which Python can block.
+
+    Args:
+        time: scheduler time in milliseconds, from clock_getftime(); past times are sent at once
+        outlet: the Outlet from get_outlet()
+        message: "bang", "int", "float", "list" or any other message name
+        args: int, float or str arguments
+    """
+    if not isfinite(time):
+        raise ValueError("schedule: time must be finite")
+    cdef void* o = schedulable(outlet)
+    cdef Atom atoms = Atom(*args)
+    if atoms.size > 32767:
+        raise ValueError("schedule: too many arguments")
+    if px.py_schedule(time, o, str_to_sym(message), atoms.size, atoms.ptr) != 0:
+        raise MemoryError("schedule: out of memory")
+
+
+def unschedule(Outlet outlet) -> int:
+    """Drop the scheduled messages of an outlet. Returns how many there were."""
+    return px.py_unschedule(schedulable(outlet))
 
 
 # api.ITM
@@ -8380,6 +8416,14 @@ cdef class ITM:
         if self.ptr is NULL:
             raise RuntimeError("ITM is not initialized")
         return mx.itm_getstate(self.ptr)
+
+    def getstate(self):
+        """Same as `state`."""
+        return self.state
+
+    def getticks(self):
+        """Same as `ticks`."""
+        return self.ticks
 
     @property
     def is_running(self):
@@ -9330,6 +9374,42 @@ def out2(object obj):
     cdef px.t_py* x = caller_py_object()
     Py_INCREF(obj) # py_handle_output consumes a reference
     px.py_handle_output(x, <PyObject *>obj)
+
+def get_outlet() -> Outlet:
+    """Get the left outlet of the calling `py` object, for schedule().
+
+    Its pointer() is 0 after the object is deleted.
+    """
+    cdef px.t_py* x = caller_py_object()
+    cdef PyObject* existing = px.py_get_outlet_object(x)
+    cdef Outlet outlet
+    if existing is not NULL:
+        return <Outlet><object>existing
+    outlet = Outlet.from_ptr(px.get_outlet(x))
+    outlet.tracked = True
+    px.py_set_outlet_object(x, <PyObject*>outlet)
+    return outlet
+
+def preset_store(str message, *args):
+    """Save a message in the [preset] that is storing. Recall sends it to the `py` object.
+
+    Only for the code of @onpreset.
+
+        preset_store("exec", f"x = {x!r}")
+
+    Args:
+        message: a message `py` understands
+        args: at most 29 int, float or str arguments; [preset] keeps 32 bits of an int
+    """
+    cdef Atom atoms = Atom(*args)
+    for arg in args:
+        if isinstance(arg, int) and not -2**31 <= arg < 2**31:
+            raise ValueError(f"[preset] stores 32-bit integers, got {arg}")
+    cdef int err = px.py_preset_store(caller_py_object(), str_to_sym(message), atoms.size, atoms.ptr)
+    if err == -1:
+        raise RuntimeError("preset_store: only valid in the @onpreset code")
+    if err == -2:
+        raise ValueError(f"[preset] stores at most 29 arguments, got {atoms.size}")
 
 def send(name, *args):
     """Send a message to a receiver."""

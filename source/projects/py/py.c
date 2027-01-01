@@ -19,6 +19,16 @@
 #include "py_repl_abi.h"
 #include "py_repl_support.h"
 
+/* time limit for python code */
+#include "py_timeout.h"
+
+/* code editor window */
+#include "jpatcher_api.h"
+#include "py_editor.h"
+
+/* [preset] */
+#include "py_preset_call.h"
+
 /*--------------------------------------------------------------------------*/
 /* Globals */
 
@@ -60,6 +70,8 @@ struct t_py {
         PyObject* globals;       /*!< per object 'globals' python namespace */
         psc_instance_t* cache;   /*!< python function / code object cache */
         atomic_int repl_running; /*!< a repl_run is active on this object */
+        PyObject* outlet;        /*!< api.Outlet of the left outlet, once asked for */
+        t_symbol* fn;            /*!< function to call with numbers, or "" */
     } python;
 
     /* time-based ops */
@@ -68,9 +80,18 @@ struct t_py {
         t_atomarray* sched_data;  /*!< atomarray for scheduled python function call */
     } scheduler;
 
+    /* [preset] */
+    struct {
+        t_symbol* code;           /*!< code to run when [preset] stores, or "" */
+        int storing;              /*!< that code is running */
+    } preset;
+
     /* text editor attrs */
     struct {
-        t_object* code_editor;   /*!< code editor object */
+        t_editor window;         /*!< editor window with a py_code box */
+        void* run_qelem;         /*!< runs the code after that window closes */
+        int ran;                 /*!< the code has run since it last changed */
+        t_object* code_editor;   /*!< jed, if py_code is missing */
         char** code;             /*!< handle to code buffer for code editor */
         long code_size;          /*!< length of code buffer */
         t_fourcc code_filetype;  /*!< filetype four char code of 'TEXT' */
@@ -99,6 +120,35 @@ struct t_py {
     void* p_outlet_left;        /*!< left outleet for msg output  */
 };
 
+
+/*--------------------------------------------------------------------------*/
+/* Entry into Python */
+
+/* Take the GIL to run code of x, for at most @max_execution_time. */
+static void py_begin(t_py* x, py_scope* scope)
+{
+    if (py_scope_begin(scope, x, x->security.max_execution_time) != 0) {
+        py_error(x, "could not start the timeout thread: code runs without a limit");
+    }
+}
+
+static void py_end(py_scope* scope)
+{
+    py_scope_end(scope);
+}
+
+/* api.schedule and api.Clock */
+#include "py_schedule.h"
+
+static t_max_err py_max_execution_time_set(t_py* x, t_object* attr, long argc, t_atom* argv);
+static t_max_err py_fn_set(t_py* x, t_object* attr, long argc, t_atom* argv);
+static t_max_err py_onpreset_set(t_py* x, t_object* attr, long argc, t_atom* argv);
+static t_max_err py_list(t_py* x, t_symbol* s, long argc, t_atom* argv);
+static int py_attr_assignment(t_py* x, const char* name, long argc, t_atom* argv);
+static void py_add_modules_path(t_py* x);
+static void py_preset(t_py* x);
+static t_max_err py_notify(t_py* x, t_symbol* s, t_symbol* msg, void* sender, void* data);
+static void py_on_editor(t_py* x, long event, const char* text, const char* path);
 
 /*--------------------------------------------------------------------------*/
 /* External main */
@@ -156,7 +206,7 @@ void ext_main(void* module_ref)
     class_addmethod(c, (method)py_bang,       "bang",                  0);
     class_addmethod(c, (method)py_int,        "int",        A_LONG,    0);
     class_addmethod(c, (method)py_float,      "float",      A_FLOAT,   0);
-    class_addmethod(c, (method)py_anything,   "list",       A_GIMME,   0);
+    class_addmethod(c, (method)py_list,       "list",       A_GIMME,   0);
     class_addmethod(c, (method)py_anything,   "anything",   A_GIMME,   0);
 
     // time-based
@@ -172,7 +222,10 @@ void ext_main(void* module_ref)
     class_addmethod(c, (method)py_scan,       "scan",       A_NOTHING, 0);
     class_addmethod(c, (method)py_send,       "send",       A_GIMME,   0);
 
+    class_addmethod(c, (method)py_preset,     "preset",                0);
+
     // code editor
+    class_addmethod(c, (method)py_notify,     "notify",     A_CANT,    0);
     class_addmethod(c, (method)py_read,       "read",       A_DEFSYM,  0);
     class_addmethod(c, (method)py_dblclick,   "dblclick",   A_CANT,    0);
     class_addmethod(c, (method)py_edclose,    "edclose",    A_CANT,    0);
@@ -251,8 +304,22 @@ void ext_main(void* module_ref)
 
     CLASS_ATTR_LONG(c,      "max_execution_time", 0,  t_py, security.max_execution_time);
     CLASS_ATTR_DEFAULT(c,   "max_execution_time", 0,     STR(PY_DEFAULT_MAX_EXECUTION_TIME));
+    CLASS_ATTR_LABEL(c,     "max_execution_time", 0, "stop code that runs longer (ms, 0 = never)");
+    CLASS_ATTR_ACCESSORS(c, "max_execution_time", NULL, py_max_execution_time_set);
     CLASS_ATTR_BASIC(c,     "max_execution_time", 0);
     CLASS_ATTR_SAVE(c,      "max_execution_time", 0);
+
+    CLASS_ATTR_SYM(c,       "fn", 0,  t_py, python.fn);
+    CLASS_ATTR_LABEL(c,     "fn", 0,  "function to call with numbers");
+    CLASS_ATTR_ACCESSORS(c, "fn",       NULL, py_fn_set);
+    CLASS_ATTR_BASIC(c,     "fn", 0);
+    CLASS_ATTR_SAVE(c,      "fn", 0);
+
+    CLASS_ATTR_SYM(c,       "onpreset", 0,  t_py, preset.code);
+    CLASS_ATTR_LABEL(c,     "onpreset", 0,  "code to run when [preset] stores");
+    CLASS_ATTR_ACCESSORS(c, "onpreset", NULL, py_onpreset_set);
+    CLASS_ATTR_BASIC(c,     "onpreset", 0);
+    CLASS_ATTR_SAVE(c,      "onpreset", 0);
 
     CLASS_ATTR_ORDER(c,     "name",                 0,  "1");
     CLASS_ATTR_ORDER(c,     "file",                 0,  "2");
@@ -265,6 +332,8 @@ void ext_main(void* module_ref)
     CLASS_ATTR_ORDER(c,     "restrict_imports",     0,  "9");
     CLASS_ATTR_ORDER(c,     "restrict_file_access", 0,  "10");
     CLASS_ATTR_ORDER(c,     "max_execution_time",   0,  "11");
+    CLASS_ATTR_ORDER(c,     "fn",                   0,  "12");
+    CLASS_ATTR_ORDER(c,     "onpreset",             0,  "13");
 
     // clang-format on
     //------------------------------------------------------------------------
@@ -395,6 +464,9 @@ void* py_new(t_symbol* s, long argc, t_atom* argv)
         // text editor
         x->editor.code = (t_handle)sysmem_newhandleclear(1); // valid empty string
         x->editor.code_size = 0;
+        editor_init(&x->editor.window, x, (editor_handler)py_on_editor);
+        x->editor.run_qelem = qelem_new(x, (method)py_run);
+        x->editor.ran = 0;
         x->editor.code_editor = NULL;
         x->editor.code_filetype = FOUR_CHAR_CODE('TEXT');
         x->editor.code_outtype = 0;
@@ -408,6 +480,10 @@ void* py_new(t_symbol* s, long argc, t_atom* argv)
         // set default debug level
         x->python.debug = 0;
         atomic_init(&x->python.repl_running, 0);
+        x->python.outlet = NULL;
+        x->python.fn = gensym("");
+        x->preset.code = gensym("");
+        x->preset.storing = 0;
 
         // set default security settings from config
         x->security.security_mode = PY_DEFAULT_SECURITY_MODE;
@@ -464,6 +540,10 @@ void* py_new(t_symbol* s, long argc, t_atom* argv)
             if (dictionary_getlong(dict, gensym("autoload"), &autoload) == MAX_ERR_NONE) {
                 x->editor.autoload = (long)autoload;
             }
+            t_atom_long limit = 0; // applies to autoload too
+            if (dictionary_getlong(dict, gensym("max_execution_time"), &limit) == MAX_ERR_NONE) {
+                x->security.max_execution_time = (long)CLAMP(limit, 0, PY_MAX_TIME_LIMIT);
+            }
         }
 
         // process autoload
@@ -490,6 +570,25 @@ void* py_new(t_symbol* s, long argc, t_atom* argv)
     return (x);
 }
 
+
+/* Append the folder of clocking, sequencer and music to sys.path: last, so that
+ * a user's module of the same name is found first. Needs the GIL. */
+static void py_add_modules_path(t_py* x)
+{
+    t_string* path = py_get_path_to_external(py_class, "/Contents/Resources/modules");
+    PyObject* entry = path ? PyUnicode_FromString(string_getptr(path)) : NULL;
+    PyObject* sys_path = PySys_GetObject("path"); // borrowed
+    if (entry && sys_path && PySequence_Contains(sys_path, entry) == 0) {
+        PyList_Append(sys_path, entry);
+    }
+    if (PyErr_Occurred()) {
+        py_handle_error(x, "could not add the modules folder to sys.path");
+    }
+    Py_XDECREF(entry);
+    if (path) {
+        object_free(path);
+    }
+}
 
 /**
  * @brief main init function called within body of `py_new`
@@ -533,6 +632,12 @@ void py_init(t_py* x)
     }
 
     PyGILState_STATE gstate = PyGILState_Ensure();
+    if (py_sched_init() != MAX_ERR_NONE) {
+        py_error(x, "failed to create scheduler mutex");
+        PyGILState_Release(gstate);
+        return;
+    }
+    py_add_modules_path(x);
 
     // a taken @name falls back here; the name setter then reports it once
     if (!py_name_available(x->obj.name)) {
@@ -591,7 +696,10 @@ void py_init(t_py* x)
  */
 void py_free(t_py* x)
 {
-    // code editor cleanup
+    // code editor cleanup; jed can call edclose
+    x->editor.run_on_close = 0;
+    editor_free(&x->editor.window);
+    qelem_free(x->editor.run_qelem);
     object_free(x->editor.code_editor);
     object_free(x->scheduler.clock);
     if (x->scheduler.sched_data) {
@@ -624,6 +732,14 @@ void py_free(t_py* x)
     // release the name so a new [py @name ...] can take it
     object_unregister(x);
     PyGILState_STATE gstate = PyGILState_Ensure();
+    // scripts can outlive x: stop their clocks and make their api.Outlet null
+    py_sched_release(x);
+    if (x->python.outlet) {
+        Py_XDECREF(PyObject_CallMethod(x->python.outlet, "_release", NULL));
+        PyErr_Clear();
+        Py_CLEAR(x->python.outlet);
+    }
+    py_unschedule(x->p_outlet_left);
     if (py_module_release(x->obj.name) != 0) {
         PyErr_Clear();
     }
@@ -659,6 +775,10 @@ void py_free(t_py* x)
             systhread_mutex_free(py_global_obj_ref_mutex);
             py_global_obj_ref_mutex = NULL;
         }
+
+        gstate = PyGILState_Ensure();
+        py_watch_stop();
+        PyGILState_Release(gstate);
 
         // post("last py obj freed -> finalizing py mem / interpreter.");
         // finalize only an interpreter py created; Py_FinalizeEx needs the GIL
@@ -1006,6 +1126,106 @@ uintptr_t py_get_object_ref(void)
         ref = 0;
     }
     return ref;
+}
+
+/* For the api module, with the GIL. */
+
+/* The object whose code runs on this thread, or NULL. */
+t_py* py_running_object(void)
+{
+    return (t_py*)py_scope_owner();
+}
+
+/* Borrowed, or NULL. */
+PyObject* py_get_outlet_object(t_py* x)
+{
+    return x->python.outlet;
+}
+
+/* py_free calls its _release(). */
+void py_set_outlet_object(t_py* x, PyObject* outlet)
+{
+    Py_INCREF(outlet);
+    Py_XSETREF(x->python.outlet, outlet);
+}
+
+/*--------------------------------------------------------------------------*/
+/* [preset] */
+
+static t_max_err py_onpreset_set(t_py* x, t_object* attr, long argc, t_atom* argv)
+{
+    if (!py_attr_assignment(x, "onpreset", argc, argv)) {
+        x->preset.code = argc ? atom_getsym(argv) : gensym("");
+    }
+    return MAX_ERR_NONE;
+}
+
+/* [preset] is storing: the @onpreset code answers with api.preset_store(). */
+static void py_preset(t_py* x)
+{
+    const char* code = x->preset.code->s_name;
+    if (*code == '\0') {
+        return;
+    }
+    if (!systhread_ismainthread()) {
+        py_error(x, "preset: store from the main thread");
+        return;
+    }
+    if (py_validate_code(x, code) != MAX_ERR_NONE) {
+        py_error(x, "@onpreset failed security validation");
+        py_bang_failure(x);
+        return;
+    }
+    py_scope scope;
+    py_begin(x, &scope);
+    int storing = x->preset.storing;
+    x->preset.storing = 1;
+    PyObject* result = py_safe_run_string(x, code, Py_file_input);
+    x->preset.storing = storing;
+    if (result == NULL) {
+        py_handle_error(x, "@onpreset failed");
+    }
+    Py_XDECREF(result);
+    py_end(&scope);
+    if (result == NULL) {
+        py_bang_failure(x);
+    }
+}
+
+/**
+ * @brief Give [preset] a message that recall sends back to x
+ *
+ * @return 0; -1 outside the @onpreset code, where Max ignores it; -2 for too many atoms
+ */
+int py_preset_store(t_py* x, t_symbol* message, long ac, t_atom* av)
+{
+    char fmt[PRESET_MAX_ATOMS + 1] = "oss";
+    int64_t slots[PRESET_MAX_ATOMS] = {(int64_t)x, (int64_t)object_classname(x), (int64_t)message};
+    if (!x->preset.storing || !systhread_ismainthread()) {
+        return -1;
+    }
+    if (ac > PRESET_MAX_ATOMS - 3) {
+        return -2;
+    }
+    for (long i = 0; i < ac; i++) {
+        double f;
+        switch (atom_gettype(av + i)) {
+        case A_LONG:
+            fmt[i + 3] = 'l';
+            slots[i + 3] = atom_getlong(av + i);
+            break;
+        case A_FLOAT:
+            fmt[i + 3] = 'f';
+            f = atom_getfloat(av + i);
+            memcpy(&slots[i + 3], &f, sizeof(f));
+            break;
+        default:
+            fmt[i + 3] = 's';
+            slots[i + 3] = (int64_t)atom_getsym(av + i);
+        }
+    }
+    preset_call((preset_store_fn)preset_store, fmt, slots);
+    return 0;
 }
 
 /*--------------------------------------------------------------------------*/
@@ -2122,8 +2342,8 @@ t_max_err py_import(t_py* x, t_symbol* s)
         }
     }
 
-    PyGILState_STATE gstate;
-    gstate = PyGILState_Ensure();
+    py_scope scope;
+    py_begin(x, &scope);
 
     PyObject* x_module = PyImport_ImportModule(s->s_name); // new
     if (x_module == NULL) {
@@ -2134,14 +2354,14 @@ t_max_err py_import(t_py* x, t_symbol* s)
     if (res != 0) {
         goto error;
     }
-    PyGILState_Release(gstate);
+    py_end(&scope);
     py_bang_success(x);
     py_debug(x, "imported: %s", s->s_name);
     return MAX_ERR_NONE;
 
 error:
     py_handle_error(x, "failed to import module '%s'", s->s_name);
-    PyGILState_Release(gstate);
+    py_end(&scope);
     py_bang_failure(x);
     return MAX_ERR_GENERIC;
 }
@@ -2191,8 +2411,8 @@ t_max_err py_eval(t_py* x, t_symbol* s, long argc, t_atom* argv)
         return MAX_ERR_GENERIC;
     }
 
-    PyGILState_STATE gstate;
-    gstate = PyGILState_Ensure();
+    py_scope scope;
+    py_begin(x, &scope);
 
     char* owned = NULL;
     const char* py_argv = py_code_text(argc, argv, &owned);
@@ -2213,7 +2433,7 @@ t_max_err py_eval(t_py* x, t_symbol* s, long argc, t_atom* argv)
 
     if (pval != NULL) {
         py_handle_output(x, pval);
-        PyGILState_Release(gstate);
+        py_end(&scope);
         if (owned) {
             sysmem_freeptr(owned);
         }
@@ -2222,7 +2442,7 @@ t_max_err py_eval(t_py* x, t_symbol* s, long argc, t_atom* argv)
     py_handle_error(x, "failed to evaluate: %s", py_argv);
 
 error:
-    PyGILState_Release(gstate);
+    py_end(&scope);
     if (owned) {
         sysmem_freeptr(owned);
     }
@@ -2247,8 +2467,8 @@ t_max_err py_exec(t_py* x, t_symbol* s, long argc, t_atom* argv)
         return MAX_ERR_GENERIC;
     }
 
-    PyGILState_STATE gstate;
-    gstate = PyGILState_Ensure();
+    py_scope scope;
+    py_begin(x, &scope);
 
     char* owned = NULL;
     const char* py_argv = NULL;
@@ -2272,7 +2492,7 @@ t_max_err py_exec(t_py* x, t_symbol* s, long argc, t_atom* argv)
         goto error;
     }
     Py_DECREF(pval);
-    PyGILState_Release(gstate);
+    py_end(&scope);
 
     py_bang_success(x);
     py_debug(x, "exec %s", py_argv);
@@ -2284,7 +2504,7 @@ t_max_err py_exec(t_py* x, t_symbol* s, long argc, t_atom* argv)
 error:
     py_handle_error(x, "failed to execute: %s", py_argv);
     Py_XDECREF(pval);
-    PyGILState_Release(gstate);
+    py_end(&scope);
     if (owned) {
         sysmem_freeptr(owned);
     }
@@ -2302,8 +2522,8 @@ error:
  */
 t_max_err py_execfile(t_py* x, t_symbol* s)
 {
-    PyGILState_STATE gstate;
-    gstate = PyGILState_Ensure();
+    py_scope scope;
+    py_begin(x, &scope);
 
     PyObject* pval = NULL;
     FILE* fhandle = NULL;
@@ -2342,14 +2562,14 @@ t_max_err py_execfile(t_py* x, t_symbol* s)
     // success cleanup
     fclose(fhandle);
     Py_DECREF(pval);
-    PyGILState_Release(gstate);
+    py_end(&scope);
     py_bang_success(x);
     return MAX_ERR_NONE;
 
 error:
     py_handle_error(x, "failed to execute file");
     Py_XDECREF(pval);
-    PyGILState_Release(gstate);
+    py_end(&scope);
     py_bang_failure(x);
     return MAX_ERR_GENERIC;
 }
@@ -2374,8 +2594,8 @@ t_max_err py_cache(t_py* x, t_symbol* s, long argc, t_atom* argv)
         return MAX_ERR_GENERIC;
     }
 
-    PyGILState_STATE gstate;
-    gstate = PyGILState_Ensure();
+    py_scope scope;
+    py_begin(x, &scope);
 
     char* owned = NULL;
     const char* py_argv = NULL;
@@ -2424,7 +2644,7 @@ t_max_err py_cache(t_py* x, t_symbol* s, long argc, t_atom* argv)
         goto error;
     }
     Py_DECREF(pval);
-    PyGILState_Release(gstate);
+    py_end(&scope);
 
     py_bang_success(x);
     py_debug(x, "exec %s", py_argv);
@@ -2436,7 +2656,7 @@ t_max_err py_cache(t_py* x, t_symbol* s, long argc, t_atom* argv)
 error:
     py_handle_error(x, "failed to execute: %s", py_argv);
     Py_XDECREF(pval);
-    PyGILState_Release(gstate);
+    py_end(&scope);
     if (owned) {
         sysmem_freeptr(owned);
     }
@@ -2454,8 +2674,8 @@ error:
  */
 t_max_err py_cachefile(t_py* x, t_symbol* s)
 {
-    PyGILState_STATE gstate;
-    gstate = PyGILState_Ensure();
+    py_scope scope;
+    py_begin(x, &scope);
 
     PyObject* pval = NULL;
     FILE* fhandle = NULL;
@@ -2528,14 +2748,14 @@ t_max_err py_cachefile(t_py* x, t_symbol* s)
 
     // success cleanup
     Py_DECREF(pval);
-    PyGILState_Release(gstate);
+    py_end(&scope);
     py_bang_success(x);
     return MAX_ERR_NONE;
 
 error:
     py_handle_error(x, "failed to execute file");
     Py_XDECREF(pval);
-    PyGILState_Release(gstate);
+    py_end(&scope);
     py_bang_failure(x);
     return MAX_ERR_GENERIC;
 }
@@ -2594,6 +2814,7 @@ t_max_err py_set_function(t_py* x, t_symbol* s)
     psc_result_t result = psc_set_active_function(x->python.cache, function_name);
 
     if (result == PSC_SUCCESS) {
+        x->python.fn = gensym(""); // the latest choice applies
         py_debug(x, "active function set to '%s'", function_name);
         py_bang_success(x);
         return MAX_ERR_NONE;
@@ -2694,7 +2915,8 @@ error:
  */
 t_max_err py_eval_text(t_py* x, long argc, t_atom* argv, long flags)
 {
-    PyGILState_STATE gstate = PyGILState_Ensure();
+    py_scope scope;
+    py_begin(x, &scope);
 
     long textsize = 0;
     char* text = NULL;
@@ -2736,11 +2958,11 @@ t_max_err py_eval_text(t_py* x, long argc, t_atom* argv, long flags)
     if (!is_eval) {
         // bang for exec-type op
         Py_DECREF(pval);
-        PyGILState_Release(gstate);
+        py_end(&scope);
         py_bang_success(x);
     } else {
         py_handle_output(x, pval);
-        PyGILState_Release(gstate);
+        py_end(&scope);
     }
     return MAX_ERR_NONE;
 
@@ -2748,7 +2970,7 @@ error:
     py_handle_error(x, "Python code evaluation failed");
 
     // fail bang
-    PyGILState_Release(gstate);
+    py_end(&scope);
     py_bang_failure(x);
     return MAX_ERR_GENERIC;
 }
@@ -2768,97 +2990,119 @@ t_max_err py_code(t_py* x, t_symbol* s, long argc, t_atom* argv)
     return py_eval_text(x, argc, argv, OBEX_UTIL_ATOM_GETTEXT_DEFAULT);
 }
 
-/**
- * @brief Handle a long being received.
- *
- * @param      x pointer to object structure
- * @param[in]  value long value
- */
-void py_int(t_py* x, long value)
+/* "x = 1" with the name of an attribute goes to its setter: run it as code. */
+static int py_attr_assignment(t_py* x, const char* name, long argc, t_atom* argv)
 {
-    // post("py_int: Received int value: %ld\n", value);
+    if (argc < 2 || atom_gettype(argv) != A_SYM || atom_getsym(argv) != gensym("=")) {
+        return 0;
+    }
+    py_anything(x, gensym(name), argc, argv);
+    return 1;
+}
 
-    PyGILState_STATE gstate;
-    gstate = PyGILState_Ensure();
+static t_max_err py_fn_set(t_py* x, t_object* attr, long argc, t_atom* argv)
+{
+    if (!py_attr_assignment(x, "fn", argc, argv)) {
+        x->python.fn = argc ? atom_getsym(argv) : gensym("");
+    }
+    return MAX_ERR_NONE;
+}
 
-    PyObject *long_value = NULL;
-    PyObject *args = NULL;
-    PyObject *result = NULL;
-    int arg_count = 0;
-    int has_varargs = 0;
+static t_max_err py_max_execution_time_set(t_py* x, t_object* attr, long argc, t_atom* argv)
+{
+    if (argc) {
+        x->security.max_execution_time = (long)CLAMP(atom_getlong(argv), 0, PY_MAX_TIME_LIMIT);
+    }
+    return MAX_ERR_NONE;
+}
 
-    py_debug(x, "py_int: Getting last cached function name...");
-    const char* last_func = psc_get_last_cached_function_name(x->python.cache);
-    if (!last_func) {
-        py_error(x, "py_int: ERROR - No functions cached yet");
-        PyGILState_Release(gstate);
-        py_bang_failure(x);
-        return;
+/**
+ * @brief Call the @fn function, or else the active cached one, with numbers
+ *
+ * @fn is looked up by name at each call, so it can be redefined.
+ *
+ * @return 0 if the object has neither, else 1
+ */
+static int py_call_numbers(t_py* x, long argc, t_atom* argv)
+{
+    t_symbol* function = x->python.fn;
+    int named = function != gensym("");
+    const char* name = named ? function->s_name : psc_get_last_cached_function_name(x->python.cache);
+    if (!name) {
+        return 0;
     }
 
-    py_debug(x, "py_int: Will try to call cached function '%s' with value %ld", last_func, value);
+    py_scope scope;
+    py_begin(x, &scope);
 
-    // Check if the cached function has the right signature for an int
-    // post("py_int: Getting function signature for '%s'...\n", last_func);
-    psc_result_t sig_result = psc_get_function_signature(
-        x->python.cache, last_func, &arg_count, NULL, &has_varargs, NULL);
-
-    if (sig_result != PSC_SUCCESS) {
-        py_error(x, "py_int: ERROR - Could not get signature for cached function '%s'", last_func);
-        PyGILState_Release(gstate);
-        py_bang_failure(x);
-        return;
-    }
-
-    py_debug(x, "py_int: Function '%s' has %d args, has_varargs=%d", last_func, arg_count, has_varargs);
-
-    // Check if function accepts exactly 1 argument (or has *args)
-    if (arg_count != 1 && !has_varargs) {
-        py_error(x, "py_int: ERROR - Function '%s' expects %d args, cannot call with single int\n",
-             last_func, arg_count);
-        PyGILState_Release(gstate);
-        py_bang_failure(x);
-        return;
-    }
-
-    py_debug(x, "Calling cached function '%s' with int: %ld", last_func, value);
-
-    long_value = PyLong_FromLong(value);
-    if (long_value == NULL) {
-        py_error(x, "Failed to create Python long from value");
-        PyGILState_Release(gstate);
-        py_bang_failure(x);
-        return;
-    }
-
-    args = PyTuple_Pack(1, long_value);
-    Py_DECREF(long_value);
-
+    PyObject* result = NULL;
+    PyObject* list = py_atoms_to_list(x, argc, argv, 0);
+    PyObject* args = list ? PyList_AsTuple(list) : NULL;
+    Py_XDECREF(list);
     if (args == NULL) {
-        py_error(x, "Failed to pack arguments");
-        PyGILState_Release(gstate);
-        py_bang_failure(x);
-        return;
+        goto error;
     }
 
-    result = psc_call_function(x->python.cache, last_func, args, NULL);
-    Py_DECREF(args);
-
+    if (named) {
+        PyObject* callable = PyDict_GetItemString(x->python.globals, name); // borrowed
+        if (callable == NULL) {
+            py_error(x, "@fn '%s' is not defined", name);
+            goto error;
+        }
+        Py_INCREF(callable); // it can redefine itself
+        result = PyObject_Call(callable, args, NULL);
+        Py_DECREF(callable);
+    } else {
+        int arg_count = 0;
+        int has_varargs = 0;
+        if (psc_get_function_signature(x->python.cache, name, &arg_count, NULL,
+                                       &has_varargs, NULL) != PSC_SUCCESS) {
+            py_error(x, "could not get signature for cached function '%s'", name);
+            goto error;
+        }
+        if (arg_count != argc && !has_varargs) {
+            py_error(x, "cached function '%s' expects %d args, got %ld", name, arg_count, argc);
+            goto error;
+        }
+        result = psc_call_function(x->python.cache, name, args, NULL);
+    }
     if (result == NULL) {
-        py_handle_error(x, "Could not run cached func: %s(%ld)", last_func, value);
-        PyGILState_Release(gstate);
-        py_bang_failure(x);
-        return;
+        goto error;
     }
+    Py_DECREF(args);
+    py_handle_call_result(x, result); // bangs its own result
+    py_end(&scope);
+    return 1;
 
-    t_max_err err = py_handle_call_result(x, result); // bangs its own result
-    PyGILState_Release(gstate);
+error:
+    py_handle_error(x, "could not call '%s'", name);
+    Py_XDECREF(args);
+    py_end(&scope);
+    py_bang_failure(x);
+    return 1;
+}
 
-    if (err != MAX_ERR_NONE) {
-        py_error(x, "Could not output %s result to outlet", last_func);
+/* An int or float alone. */
+static void py_number(t_py* x, t_atom* number)
+{
+    if (!py_call_numbers(x, 1, number)) {
+        py_error(x, "no function to call with a number: set @fn, or cache one");
+        py_bang_failure(x);
     }
 }
 
+/**
+ * @brief Handle an int being received.
+ *
+ * @param      x pointer to object structure
+ * @param[in]  value int value
+ */
+void py_int(t_py* x, long value)
+{
+    t_atom a;
+    atom_setlong(&a, value);
+    py_number(x, &a);
+}
 
 /**
  * @brief Handle a float being received.
@@ -2868,84 +3112,25 @@ void py_int(t_py* x, long value)
  */
 void py_float(t_py* x, double value)
 {
-    py_debug(x, "py_float: Received float value: %f", value);
+    t_atom a;
+    atom_setfloat(&a, value);
+    py_number(x, &a);
+}
 
-    PyGILState_STATE gstate;
-    gstate = PyGILState_Ensure();
-
-    PyObject *float_value = NULL;
-    PyObject *args = NULL;
-    PyObject *result = NULL;
-    int arg_count = 0;
-    int has_varargs = 0;
-
-    py_debug(x, "py_float: Getting last cached function name...");
-    const char* last_func = psc_get_last_cached_function_name(x->python.cache);
-    if (!last_func) {
-        py_error(x, "py_float: ERROR - No functions cached yet");
-        PyGILState_Release(gstate);
-        py_bang_failure(x);
-        return;
+/* A list of numbers goes to the function for numbers, if any. Other lists are code. */
+static t_max_err py_list(t_py* x, t_symbol* s, long argc, t_atom* argv)
+{
+    int numbers = argc > 0;
+    for (long i = 0; i < argc; i++) {
+        long type = atom_gettype(argv + i);
+        if (type != A_LONG && type != A_FLOAT) {
+            numbers = 0;
+        }
     }
-
-    py_debug(x, "py_float: Will try to call cached function '%s' with value %f", last_func, value);
-
-    // Check if the cached function has the right signature for a float
-    psc_result_t sig_result = psc_get_function_signature(
-        x->python.cache, last_func, &arg_count, NULL, &has_varargs, NULL);
-
-    if (sig_result != PSC_SUCCESS) {
-        py_error(x, "Could not get signature for cached function: %s", last_func);
-        PyGILState_Release(gstate);
-        py_bang_failure(x);
-        return;
+    if (numbers && py_call_numbers(x, argc, argv)) {
+        return MAX_ERR_NONE;
     }
-
-    // Check if function accepts exactly 1 argument (or has *args)
-    if (arg_count != 1 && !has_varargs) {
-        py_error(x, "Cached function '%s' expects %d args, cannot call with single float",
-                 last_func, arg_count);
-        PyGILState_Release(gstate);
-        py_bang_failure(x);
-        return;
-    }
-
-    py_debug(x, "Calling cached function '%s' with float: %f", last_func, value);
-
-    float_value = PyFloat_FromDouble(value);
-    if (float_value == NULL) {
-        py_error(x, "Failed to create Python float from value");
-        PyGILState_Release(gstate);
-        py_bang_failure(x);
-        return;
-    }
-
-    args = PyTuple_Pack(1, float_value);
-    Py_DECREF(float_value);
-
-    if (args == NULL) {
-        py_error(x, "Failed to pack arguments");
-        PyGILState_Release(gstate);
-        py_bang_failure(x);
-        return;
-    }
-
-    result = psc_call_function(x->python.cache, last_func, args, NULL);
-    Py_DECREF(args);
-
-    if (result == NULL) {
-        py_handle_error(x, "Could not run cached func: %s(%f)", last_func, value);
-        PyGILState_Release(gstate);
-        py_bang_failure(x);
-        return;
-    }
-
-    t_max_err err = py_handle_call_result(x, result); // bangs its own result
-    PyGILState_Release(gstate);
-
-    if (err != MAX_ERR_NONE) {
-        py_error(x, "Could not output %s result to outlet", last_func);
-    }
+    return py_anything(x, gensym("list"), argc, argv);
 }
 
 
@@ -3018,8 +3203,8 @@ t_max_err py_anything(t_py* x, t_symbol* s, long argc, t_atom* argv)
  */
 t_max_err py_func_to_list(t_py* x, const char* pyfunc_name, t_symbol* s, long argc, t_atom* argv)
 {
-    PyGILState_STATE gstate;
-    gstate = PyGILState_Ensure();
+    py_scope scope;
+    py_begin(x, &scope);
 
     PyObject* pyfunc = NULL;
     PyObject* plist = NULL;
@@ -3049,7 +3234,7 @@ t_max_err py_func_to_list(t_py* x, const char* pyfunc_name, t_symbol* s, long ar
     Py_DECREF(plist);
 
     t_max_err err = py_handle_call_result(x, pval);
-    PyGILState_Release(gstate);
+    py_end(&scope);
     return err;
 
 error:
@@ -3057,7 +3242,7 @@ error:
     Py_XDECREF(plist);
     Py_XDECREF(pval);
     // fail bang
-    PyGILState_Release(gstate);
+    py_end(&scope);
     py_bang_failure(x);
     return MAX_ERR_GENERIC;
 }
@@ -3076,8 +3261,8 @@ error:
  */
 t_max_err py_func_to_atoms(t_py* x, const char* pyfunc_name, t_symbol* s, long argc, t_atom* argv)
 {
-    PyGILState_STATE gstate;
-    gstate = PyGILState_Ensure();
+    py_scope scope;
+    py_begin(x, &scope);
 
     PyObject* pyfunc = NULL;
     PyObject* plist = NULL;
@@ -3115,7 +3300,7 @@ t_max_err py_func_to_atoms(t_py* x, const char* pyfunc_name, t_symbol* s, long a
 
     Py_DECREF(ptuple);
     t_max_err err = py_handle_call_result(x, pval);
-    PyGILState_Release(gstate);
+    py_end(&scope);
     return err;
 
 error:
@@ -3124,7 +3309,7 @@ error:
     Py_XDECREF(ptuple);
     Py_XDECREF(pval);
     // fail bang
-    PyGILState_Release(gstate);
+    py_end(&scope);
     py_bang_failure(x);
     return MAX_ERR_GENERIC;
 }
@@ -3140,8 +3325,8 @@ error:
  */
 t_max_err py_func_to_pyobj(t_py* x, const char* pyfunc_name, PyObject* obj)
 {
-    PyGILState_STATE gstate;
-    gstate = PyGILState_Ensure();
+    py_scope scope;
+    py_begin(x, &scope);
 
     PyObject* pyfunc = NULL;
     PyObject* pval = NULL;
@@ -3161,13 +3346,13 @@ t_max_err py_func_to_pyobj(t_py* x, const char* pyfunc_name, PyObject* obj)
     }
 
     t_max_err err = py_handle_call_result(x, pval);
-    PyGILState_Release(gstate);
+    py_end(&scope);
     return err;
 
 error:
     py_handle_error(x, "Python function '%s' call failed", pyfunc_name);
     Py_XDECREF(pval);
-    PyGILState_Release(gstate);
+    py_end(&scope);
     py_bang_failure(x);
     return MAX_ERR_GENERIC;
 }
@@ -3187,8 +3372,8 @@ error:
 t_max_err py_func_to_text(t_py* x, const char* pyfunc_name, t_symbol* s, long argc,
                           t_atom* argv)
 {
-    PyGILState_STATE gstate;
-    gstate = PyGILState_Ensure();
+    py_scope scope;
+    py_begin(x, &scope);
 
     long textsize = 0;
     char* text = NULL;
@@ -3229,7 +3414,7 @@ t_max_err py_func_to_text(t_py* x, const char* pyfunc_name, t_symbol* s, long ar
 
     Py_DECREF(pstr);
     t_max_err err = py_handle_call_result(x, pval);
-    PyGILState_Release(gstate);
+    py_end(&scope);
     return err;
 
 error:
@@ -3237,7 +3422,7 @@ error:
     Py_XDECREF(pstr);
     Py_XDECREF(pval);
     // fail bang
-    PyGILState_Release(gstate);
+    py_end(&scope);
     py_bang_failure(x);
     return MAX_ERR_GENERIC;
 }
@@ -3355,8 +3540,8 @@ t_max_err py_call(t_py* x, t_symbol* s, long argc, t_atom* argv)
     // Try to call from cache if the function name matches the last cached function
     // or if we can find it in the cache
     if (last_func && strcmp(last_func, func_name) == 0) {
-        PyGILState_STATE gstate;
-        gstate = PyGILState_Ensure();
+        py_scope scope;
+    py_begin(x, &scope);
 
         PyObject* args = NULL;
         PyObject* result = NULL;
@@ -3368,7 +3553,7 @@ t_max_err py_call(t_py* x, t_symbol* s, long argc, t_atom* argv)
             x->python.cache, func_name, &arg_count, NULL, &has_varargs, NULL);
 
         if (sig_result != PSC_SUCCESS) {
-            PyGILState_Release(gstate);
+            py_end(&scope);
             // Fall back to original behavior if we can't get signature
             return py_func_to_text(x, "call", s, argc, argv);
         }
@@ -3378,7 +3563,7 @@ t_max_err py_call(t_py* x, t_symbol* s, long argc, t_atom* argv)
         if (arg_count != provided_args && !has_varargs) {
             py_error(x, "Cached function '%s' expects %d args, got %d",
                      func_name, arg_count, provided_args);
-            PyGILState_Release(gstate);
+            py_end(&scope);
             py_bang_failure(x);
             return MAX_ERR_GENERIC;
         }
@@ -3388,7 +3573,7 @@ t_max_err py_call(t_py* x, t_symbol* s, long argc, t_atom* argv)
         // Convert remaining atoms to Python tuple
         PyObject* arg_list = py_atoms_to_list(x, argc, argv, 1);
         if (arg_list == NULL) {
-            PyGILState_Release(gstate);
+            py_end(&scope);
             py_bang_failure(x);
             return MAX_ERR_GENERIC;
         }
@@ -3399,7 +3584,7 @@ t_max_err py_call(t_py* x, t_symbol* s, long argc, t_atom* argv)
 
         if (args == NULL) {
             py_error(x, "Failed to convert arguments to tuple");
-            PyGILState_Release(gstate);
+            py_end(&scope);
             py_bang_failure(x);
             return MAX_ERR_GENERIC;
         }
@@ -3410,13 +3595,13 @@ t_max_err py_call(t_py* x, t_symbol* s, long argc, t_atom* argv)
 
         if (result == NULL) {
             py_handle_error(x, "Could not run cached function: %s", func_name);
-            PyGILState_Release(gstate);
+            py_end(&scope);
             py_bang_failure(x);
             return MAX_ERR_GENERIC;
         }
 
         t_max_err err = py_handle_call_result(x, result); // bangs its own result
-        PyGILState_Release(gstate);
+        py_end(&scope);
 
         if (err != MAX_ERR_NONE) {
             py_error(x, "Could not output %s result to outlet", func_name);
@@ -3614,24 +3799,215 @@ error:
 /*--------------------------------------------------------------------------*/
 /* Code-editor Methods */
 
+/* The code in the editor buffer, "" if there is none. */
+static const char* py_text(t_py* x)
+{
+    return x->editor.code && *x->editor.code ? *x->editor.code : "";
+}
+
+static void py_set_text(t_py* x, const char* text)
+{
+    long size = (long)strlen(text) + 1;
+    if (strcmp(text, py_text(x)) == 0) {
+        return;
+    }
+    t_handle code = sysmem_newhandleclear(size);
+    if (!code) {
+        py_error(x, "out of memory");
+        return;
+    }
+    sysmem_copyptr(text, *code, size);
+    sysmem_freehandle(x->editor.code);
+    x->editor.code = code;
+    x->editor.code_size = size;
+    x->editor.ran = 0;
+}
+
+static long py_editor_buttons(t_py* x)
+{
+    return EDITOR_LOAD | EDITOR_RUN |
+           (x->editor.window.filename[0] ? EDITOR_SAVE | EDITOR_REVERT : EDITOR_SAVE_AS);
+}
+
+/* Read the file the editor's text belongs to. */
+static int py_read_text(t_py* x)
+{
+    t_editor* window = &x->editor.window;
+    t_filehandle fh;
+    if (path_opensysfile(window->filename, window->path, &fh, READ_PERM) != MAX_ERR_NONE) {
+        py_error(x, "cannot read %s", window->filename);
+        return 0;
+    }
+    sysfile_readtextfile(fh, x->editor.code, 0, TEXT_LB_UNIX | TEXT_NULL_TERMINATE);
+    sysfile_close(fh);
+    x->editor.code_size = sysmem_handlesize(x->editor.code);
+    x->editor.ran = 0;
+    editor_update(window, py_editor_buttons(x), py_text(x));
+    return 1;
+}
+
+/* Read a file into the editor; "" asks for one. */
+static int py_read_file(t_py* x, t_symbol* s)
+{
+    if (py_locate_path_from_symbol(x, s) != MAX_ERR_NONE) {
+        return 0;
+    }
+    editor_set_file(&x->editor.window, x->editor.code_filename, x->editor.code_path);
+    return py_read_text(x);
+}
+
+/* Keep the text, and write it to the file it was read from, if any. */
+static void py_save(t_py* x, const char* text)
+{
+    t_editor* window = &x->editor.window;
+    py_set_text(x, text);
+    if (!window->filename[0] || editor_write_file(window, py_text(x)) == MAX_ERR_NONE) {
+        editor_update(window, py_editor_buttons(x), NULL);
+    }
+}
+
+/* Make the editor's file @file, and mark the patch as unsaved. For a file the user chose. */
+static void py_keep_file(t_py* x)
+{
+    t_editor* window = &x->editor.window;
+    char name[MAX_PATH_CHARS];
+    char pathname[MAX_PATH_CHARS];
+    short path;
+    t_fourcc type = FOUR_CHAR_CODE('TEXT');
+    t_fourcc outtype = 0;
+    // the name alone if Max finds this file by it, so that the patch can be moved
+    strncpy_zero(name, window->filename, MAX_PATH_CHARS);
+    if (locatefile_extended(name, &path, &outtype, &type, 1) == 0 && path == window->path) {
+        strncpy_zero(pathname, window->filename, MAX_PATH_CHARS);
+    } else if (path_toabsolutesystempath(window->path, window->filename, name) != MAX_ERR_NONE
+               // "/Volumes/<startup disk>/..." to "/..."
+               || path_nameconform(name, pathname, PATH_STYLE_SLASH, PATH_TYPE_BOOT) != 0) {
+        py_error(x, "cannot set @file to %s", window->filename);
+        return;
+    }
+    if (x->editor.code_filepath == gensym(pathname)) {
+        return;
+    }
+    x->editor.code_filepath = gensym(pathname);
+    object_attr_touch((t_object*)x, gensym("file"));
+    if (x->obj.patcher) {
+        jpatcher_set_dirty((t_object*)x->obj.patcher, 1);
+    }
+}
+
+/* Save text that has no file yet. The file becomes the editor's file. */
+static void py_save_as(t_py* x, const char* text, const char* pathname)
+{
+    t_editor* window = &x->editor.window;
+    char folder[MAX_PATH_CHARS];
+    char unused[MAX_PATH_CHARS];
+    short path;
+    py_set_text(x, text);
+    // path_frompathname fails for a file that does not exist, so give it the folder
+    strncpy_zero(folder, pathname, MAX_PATH_CHARS);
+    char* name = folder;
+    for (char* p = folder; *p; p++) {
+        if (*p == '/' || *p == '\\') {
+            name = p + 1;
+        }
+    }
+    const char* filename = pathname + (name - folder);
+    if (name - folder > 1 && name[-2] != ':') {
+        name[-1] = '\0'; // but keep the slash of "/" and "C:/"
+    } else {
+        *name = '\0';
+    }
+    if (path_frompathname(folder, &path, unused) != MAX_ERR_NONE) {
+        py_error(x, "cannot write %s", pathname);
+        return;
+    }
+    editor_set_file(window, filename, path);
+    if (editor_write_file(window, py_text(x)) != MAX_ERR_NONE) {
+        editor_set_file(window, "", 0);
+        return;
+    }
+    py_keep_file(x);
+    editor_update(window, py_editor_buttons(x), NULL);
+}
+
+static void py_on_editor(t_py* x, long event, const char* text, const char* path)
+{
+    t_atom code;
+    switch (event) {
+    case EDITOR_SAVE:
+    case EDITOR_SAVE_AS:
+        if (event == EDITOR_SAVE) {
+            py_save(x, text);
+        } else {
+            py_save_as(x, text, path);
+        }
+        if (x->editor.run_on_save && py_validate_code(x, py_text(x)) == MAX_ERR_NONE) {
+            py_run(x);
+        }
+        break;
+    case EDITOR_LOAD:
+        if (py_read_file(x, gensym(""))) {
+            py_keep_file(x);
+        }
+        break;
+    case EDITOR_REVERT:
+        py_read_text(x);
+        break;
+    case EDITOR_RUN:
+        py_set_text(x, text);
+        py_run(x);
+        break;
+    case EDITOR_EVAL:
+    case EDITOR_EXEC:
+        atom_setsym(&code, gensym(text));
+        if (event == EDITOR_EVAL) {
+            py_eval(x, gensym("eval"), 1, &code);
+        } else {
+            py_exec(x, gensym("exec"), 1, &code);
+        }
+        break;
+    case EDITOR_CLOSE:
+        py_set_text(x, text);
+        // Python must not run while the window is being freed
+        if (x->editor.run_on_close && !x->editor.ran && *py_text(x)) {
+            qelem_set(x->editor.run_qelem);
+        }
+        break;
+    }
+}
+
+static t_max_err py_notify(t_py* x, t_symbol* s, t_symbol* msg, void* sender, void* data)
+{
+    editor_notify(&x->editor.window, msg, sender, data);
+    return MAX_ERR_NONE;
+}
+
 /**
- * @brief Event of double-clicking on external object launches code-editor UI
+ * @brief Open the code editor: a window with a py_code box, or jed without py_code
  *
  * @param x pointer to object structure
- *
  */
 void py_dblclick(t_py* x)
 {
+    t_editor* window = &x->editor.window;
     if (x->editor.code_editor) {
         object_attr_setchar(x->editor.code_editor, gensym("visible"), 1);
-    } else {
-        x->editor.code_editor = (t_object*)object_new(CLASS_NOBOX, gensym("jed"), x, 0);
-        object_method(x->editor.code_editor, gensym("settext"), *x->editor.code,
-                      gensym("utf-8"));
-        object_attr_setchar(x->editor.code_editor, gensym("scratch"), 1);
-        object_attr_setsym(x->editor.code_editor, gensym("title"),
-                           gensym("py-editor"));
+        return;
     }
+    if (!window->patcher) {
+        if (!*py_text(x) && !window->filename[0] && x->editor.code_filepath != gensym("")) {
+            py_read_file(x, x->editor.code_filepath); // @file, not read before
+        }
+        x->editor.ran = 0;
+    }
+    const char* title = window->filename[0] ? window->filename : "py";
+    if (editor_open(window, title, py_editor_buttons(x), py_text(x))) {
+        return;
+    }
+    x->editor.code_editor = (t_object*)object_new(CLASS_NOBOX, gensym("jed"), x, 0);
+    object_method(x->editor.code_editor, gensym("settext"), py_text(x), gensym("utf-8"));
+    object_attr_setchar(x->editor.code_editor, gensym("scratch"), 1);
+    object_attr_setsym(x->editor.code_editor, gensym("title"), gensym("py-editor"));
 }
 
 /**
@@ -3655,18 +4031,7 @@ void py_read(t_py* x, t_symbol* s)
  */
 void py_doread(t_py* x, t_symbol* s, long argc, t_atom* argv)
 {
-    short err;
-    t_filehandle fh;
-
-    if (py_locate_path_from_symbol(x, s) != MAX_ERR_NONE) {
-        return;
-    }
-    err = path_opensysfile(x->editor.code_filename, x->editor.code_path, &fh, READ_PERM);
-    if (!err) {
-        sysfile_readtextfile(fh, x->editor.code, 0, TEXT_LB_NATIVE | TEXT_NULL_TERMINATE);
-        sysfile_close(fh);
-        x->editor.code_size = sysmem_handlesize(x->editor.code);
-    }
+    py_read_file(x, s);
 }
 
 
@@ -3677,8 +4042,9 @@ void py_doread(t_py* x, t_symbol* s, long argc, t_atom* argv)
  */
 void py_run(t_py* x)
 {
-    PyGILState_STATE gstate;
-    gstate = PyGILState_Ensure();
+    x->editor.ran = 1;
+    py_scope scope;
+    py_begin(x, &scope);
 
     PyObject* pval = NULL;
 
@@ -3695,14 +4061,14 @@ void py_run(t_py* x)
 
     // success cleanup
     Py_DECREF(pval);
-    PyGILState_Release(gstate);
+    py_end(&scope);
     py_bang_success(x);
     return;
 
 error:
     py_handle_error(x, "failed to run code from editor");
     Py_XDECREF(pval);
-    PyGILState_Release(gstate);
+    py_end(&scope);
     py_bang_failure(x);
 }
 
@@ -3763,8 +4129,8 @@ t_max_err py_edsave(t_py* x, char** text, long size)
         return MAX_ERR_GENERIC;
     }
 
-    PyGILState_STATE gstate;
-    gstate = PyGILState_Ensure();
+    py_scope scope;
+    py_begin(x, &scope);
 
     PyObject* pval = NULL;
 
@@ -3787,14 +4153,14 @@ t_max_err py_edsave(t_py* x, char** text, long size)
         // success cleanup
         Py_DECREF(pval);
     }
-    PyGILState_Release(gstate);
+    py_end(&scope);
     py_debug(x, "py_edsave: returning 0");
     return MAX_ERR_NONE;
 
 error:
     py_handle_error(x, "editor save with code execution failed");
     Py_XDECREF(pval);
-    PyGILState_Release(gstate);
+    py_end(&scope);
     py_debug(x, "py_edsave: returning 1");
     return MAX_ERR_GENERIC;
 }
@@ -3952,7 +4318,8 @@ void* py_repl_run(t_py* x, const char* code, py_repl_sink* sink)
     }
     atomic_fetch_add(&py_repl_depth, 1);
 
-    PyGILState_STATE gstate = PyGILState_Ensure();
+    py_scope scope;
+    py_begin(x, &scope);
     long status = PY_REPL_EXCEPTION;
     py_repl_slot* slot = NULL;
     PyObject* emit = NULL;
@@ -4003,7 +4370,7 @@ void* py_repl_run(t_py* x, const char* code, py_repl_sink* sink)
     // still holding the GIL: a queued interrupt runs after this and is dropped
     atomic_fetch_sub(&py_repl_depth, 1);
     atomic_store(&x->python.repl_running, 0);
-    PyGILState_Release(gstate);
+    py_end(&scope);
     return PY_REPL_RET(status);
 }
 

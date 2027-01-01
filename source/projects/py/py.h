@@ -108,6 +108,20 @@ PyObject* py_safe_run_string(t_py* x, const char* code, int mode);
 
 t_hashtab* py_get_global_registry(void);
 uintptr_t py_get_object_ref(void);
+t_py* py_running_object(void);
+PyObject* py_get_outlet_object(t_py* x);
+void py_set_outlet_object(t_py* x, PyObject* outlet);
+int py_preset_store(t_py* x, t_symbol* message, long ac, t_atom* av);
+
+/* api.schedule and api.Clock: py_schedule.h */
+
+struct py_clock;
+int py_schedule(double at, void* outlet, t_symbol* message, long ac, t_atom* av);
+long py_unschedule(void* outlet);
+struct py_clock* py_clock_new(t_py* x, PyObject* obj);
+void py_clock_free(struct py_clock* c);
+int py_clock_delay(struct py_clock* c, double ms);
+void py_clock_unset(struct py_clock* c);
 
 /*--------------------------------------------------------------------------*/
 /* Path helpers */

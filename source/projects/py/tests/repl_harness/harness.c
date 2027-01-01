@@ -20,6 +20,11 @@ static long py_validate_code(t_py* x, const char* c) { return strstr(c, "FORBIDD
 static void py_handle_error(t_py* x, const char* msg) { fprintf(stderr, "[handle_error] %s\n", msg); PyErr_Clear(); }
 static atomic_int py_repl_depth = 0;
 
+#include "py_timeout.h"
+static long limit = 0;
+static void py_begin(t_py* x, py_scope* s) { py_scope_begin(s, x, limit); }
+static void py_end(py_scope* s) { py_scope_end(s); }
+
 #include "py_repl_abi.h"
 #include "py_repl_support.h"
 #include "repl_section.c"
@@ -62,6 +67,11 @@ int main(void) {
     CHECK((long)(intptr_t)py_repl_interrupt(&X) == -1, "interrupt with no run is refused");
     CHECK(run("1") == PY_REPL_OK && !strcmp(buf, "1\n"), "next run unaffected");
 
+    limit = 150;
+    CHECK(run("while True: pass") == PY_REPL_EXCEPTION && strstr(buf, "CodeTimeout"), "the time limit applies");
+    limit = 0;
+    CHECK(run("1") == PY_REPL_OK && !strcmp(buf, "1\n"), "and ends with the run");
+
     atomic_store(&X.python.repl_running, 1);
     CHECK(run("1") == PY_REPL_BUSY, "re-entry is busy");
     atomic_store(&X.python.repl_running, 0);
@@ -77,6 +87,9 @@ int main(void) {
 
     PyEval_RestoreThread(main_ts);
     CHECK(PySys_GetObject("stdout") == out0, "stdout restored");
+    CHECK(py_scope_owner() == NULL, "no scope is left");
+    py_watch_stop();
+    CHECK(!py_watching, "the watchdog stops");
     printf("%s\n", fails ? "FAILED" : "all passed");
     return fails != 0;
 }

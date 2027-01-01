@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Added `api.schedule`, `api.unschedule`, `api.get_outlet` and `api.clock_getftime`, ported from pktpy. `schedule` queues a message and a C clock sends it, over running Python at that time, because a busy script would delay it.
+
+- Added the modules `clocking`, `sequencer` and `music`, ported from pktpy. The build copies them to `py.mxo/Contents/Resources/modules`, which comes last in `sys.path`, so a user's module of the same name is found first. Added `ITM.getstate`, `ITM.getticks` and `Clock.fdelay`, which they use.
+
+- Added `@fn`, which calls a function with incoming numbers and lists of numbers. It looks the name up in the namespace at each call; the cached function that `set_function` selects keeps its first definition. It is not named `@call`, as in pktpy, because `call` is already a message. Without `@fn`, a list of numbers now goes to the active cached function, as ints and floats do; it was run as code, which failed with a syntax error.
+
+- Added `@onpreset` and `api.preset_store`, which save an object's state in `[preset]`.
+
+- Added `tests/host_harness`, which runs the real `py.c` and `api.c` in a fake Max.
+
 - Added the interface `py_repl` uses to run code in a `py` namespace: `A_CANT` methods `repl_abi`, `repl_run`, `repl_complete`, `repl_names` and `repl_interrupt`, declared in `py_repl_abi.h`. The REPL logic is `py_repl_support.py`, embedded as `py_repl_support.h` by `scripts/py2c.py` and loaded into a private module, so it is tested with plain Python (`make test`). `repl_interrupt` queues `KeyboardInterrupt` with `Py_AddPendingCall`, which needs no GIL, so a polling thread can stop a run on the busy main thread. `tests/repl_harness` checks the methods headless; `patchers/tests/test_py_repl/test_repl_abi.maxpat` checks them in Max through `ctypes`. Spec: `docs/dev/py_repl-spec.md`.
 
 - Added `make static-ext`, `shared-ext`, `framework-ext` and `framework-pkg`, which build Python with `buildpy.py` and then a self-contained `py.mxo` against it, and `make local` for the local build. Each deletes the `.mxo` first, since another variant's Python would stay in the bundle, and reconfigures with `--fresh`, because the Python found earlier stays cached otherwise. See `README.md`.
@@ -23,6 +33,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Double-click now opens a window with a `py_code` box, with Save, Load, Revert and Run buttons. `jed` has no Python highlighting; it still opens when `py_code` is missing. Save writes the file the text came from, and `@file` is read when the editor first opens. `py_editor_abi.h` declares the interface.
+
+- Changed `api` calls from an imported module to act on the `py` object whose code is running, over the newest instance. Python threads still get the newest.
+
 - Changed every `buildpy.py` `*_mid` configuration to one module set: `_ssl`, `_hashlib`, `_ctypes`, `_bz2`, `_lzma`, `_sqlite3`, `_scproxy`, `zlib` and `binascii` are built into Python, and `_decimal` is left out. Before, `shared-ext` and the framework variants had no `ssl` or `hashlib`, `static-ext` and `shared-ext` had no `ctypes`, and the framework variants loaded seven of these from `lib-dynload`. Built in, one OpenSSL copy serves both modules. `framework-ext` also leaves the C headers out of the bundle: 14.0 MB, down from 17.0 MB. Built-in `_ctypes` uses configure's flags for the SDK's libffi, written as `-DNAME`, because `makesetup` reads any `Setup` line containing `=` as a Make variable.
 
 - Changed success bangs: each message now bangs once. Calls previously banged up to three times, and also banged success after failed output. `sched` also accepts a delay of 0.
@@ -34,6 +48,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Raised the `eval` input limit from 1024 characters to `PY_MAX_CODE_LENGTH` (65536), the `exec` limit, so long expressions from `py_code` are accepted.
 
 ### Fixed
+
+- Fixed `@max_execution_time`, which nothing read. A watchdog thread now raises `CodeTimeout` in code past the limit. The `BALANCED` preset now defaults to 0 (no limit), over 5000, because a limit also stops long imports; `PERMISSIVE`, the preset in use, already did. A patch that saved another value now gets that limit.
+
+- Fixed `api.Clock`, which never called its callback: `clock_new` received `NULL` as its function. The callback now runs on the main thread, over the scheduler thread, which would otherwise wait for the GIL and delay other events. A `Clock` without a callable now raises `TypeError`.
 
 - Fixed outlet calls holding the GIL: `py` output, success and failure bangs, `send`, and `api` outlet calls ran downstream objects with it held. A downstream object waiting on a thread that needed the GIL deadlocked both, and Python threads stopped for the whole downstream chain. The GIL is now released for these calls only, after their atoms are built. `test_gil.maxpat` test 3 measures a Python thread ticking during a long outlet chain. `api.c` is regenerated with the same Cython (3.2.2); its diff is mostly shifted `.pyx` line numbers.
 

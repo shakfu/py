@@ -52,6 +52,21 @@ cdef extern from "py.h":
 
     mx.t_hashtab* py_get_global_registry()
     uintptr_t py_get_object_ref()
+    t_py* py_running_object()
+    PyObject* py_get_outlet_object(t_py* x)
+    void py_set_outlet_object(t_py* x, PyObject* outlet)
+    int py_preset_store(t_py* x, mx.t_symbol* message, long ac, mx.t_atom* av)
+
+    # api.schedule and api.Clock
+
+    cdef struct py_clock:
+        pass
+    int py_schedule(double at, void* outlet, mx.t_symbol* message, long ac, mx.t_atom* av)
+    long py_unschedule(void* outlet)
+    py_clock* py_clock_new(t_py* x, PyObject* obj)
+    void py_clock_free(py_clock* c)
+    int py_clock_delay(py_clock* c, double ms)
+    void py_clock_unset(py_clock* c)
 
     # Path helpers
 
