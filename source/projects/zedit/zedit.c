@@ -41,11 +41,12 @@ typedef struct _zedit {
     int x_sleeptime;           // how many milliseconds to sleep
     t_string* x_root_dir;      // root path to statically serve from
     t_py* py;                  // python interpreter type instance
+    long x_timeout;            // @timeout, in ms
 } t_zedit;
 
 
 // *-structors
-void* zedit_new(void);
+void* zedit_new(t_symbol* s, long argc, t_atom* argv);
 void zedit_free(t_zedit* x);
 
 // thread
@@ -57,6 +58,9 @@ void zedit_url(t_zedit* x);
 void zedit_stop(t_zedit* x);
 void zedit_cancel(t_zedit* x);
 void zedit_qfn(t_zedit* x);
+
+// attributes
+t_max_err zedit_timeout_set(t_zedit* x, void* attr, long argc, t_atom* argv);
 
 // doc
 void zedit_assist(t_zedit* x, void* b, long m, long a, char* s);
@@ -141,7 +145,7 @@ void ext_main(void* r)
     t_class* c;
 
     c = class_new("zedit", (method)zedit_new, (method)zedit_free,
-                  sizeof(t_zedit), 0L, 0);
+                  sizeof(t_zedit), 0L, A_GIMME, 0);
 
     class_addmethod(c, (method)zedit_bang,      "bang",                 0);
     class_addmethod(c, (method)zedit_start,     "start",                0);
@@ -161,6 +165,11 @@ void ext_main(void* r)
     class_addmethod(c, (method)zedit_code,      "code",     A_GIMME,    0);
     class_addmethod(c, (method)zedit_pipe,      "pipe",     A_GIMME,    0);
     class_addmethod(c, (method)zedit_anything,  "anything", A_GIMME,    0);
+
+    CLASS_ATTR_LONG(c,      "timeout", 0, t_zedit, x_timeout);
+    CLASS_ATTR_LABEL(c,     "timeout", 0, "stop code that runs longer (ms, 0 = never)");
+    CLASS_ATTR_SAVE(c,      "timeout", 0);
+    CLASS_ATTR_ACCESSORS(c, "timeout", NULL, zedit_timeout_set);
 
     class_register(CLASS_BOX, c);
     zedit_class = c;
@@ -210,6 +219,15 @@ void zedit_url(t_zedit* x)
         object_post((t_object*)x, "%s", url);
     else
         object_error((t_object*)x, "no address: send 'start' first");
+}
+
+t_max_err zedit_timeout_set(t_zedit* x, void* attr, long argc, t_atom* argv)
+{
+    if (argc && argv) {
+        x->x_timeout = (long)CLAMP(atom_getlong(argv), 0, 86400000); // a day
+        py_set_timeout(x->py, x->x_timeout);
+    }
+    return MAX_ERR_NONE;
 }
 
 void zedit_foo(t_zedit* x, long foo)
@@ -295,7 +313,7 @@ void zedit_free(t_zedit* x)
 }
 
 
-void* zedit_new(void)
+void* zedit_new(t_symbol* s, long argc, t_atom* argv)
 {
     t_zedit* x;
 
@@ -307,6 +325,7 @@ void* zedit_new(void)
     x->x_sleeptime = 1000;
     x->x_web = NULL;
     x->x_abandoned = 0;
+    x->x_timeout = 0;
     x->x_root_dir = get_path_to_webroot(zedit_class);
 
     x->py = py_init(zedit_class); // This is all that is need to init the `py` obj
@@ -315,6 +334,7 @@ void* zedit_new(void)
         object_free(x);
         return NULL;
     }
+    attr_args_process(x, argc, argv);
 
     return (x);
 }

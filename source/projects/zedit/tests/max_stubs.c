@@ -12,6 +12,7 @@
 
 char stub_outlet[65536];
 char stub_errors[65536];
+void (*stub_on_outlet)(void); // called for an int output, as a patch cord would
 
 static void append(char* dst, size_t cap, const char* fmt, ...)
 {
@@ -81,7 +82,7 @@ t_atom* atom_dynamic_start(C74_CONST t_atom* s, long max, long n) { (void)s; (vo
 void atom_dynamic_end(C74_CONST t_atom* s, t_atom* a) { (void)s; free(a); }
 void sysmem_freeptr(void* p) { free(p); }
 
-void* outlet_int(t_outlet* o, t_atom_long n) { (void)o; OUT("int %ld\n", (long)n); return NULL; }
+void* outlet_int(t_outlet* o, t_atom_long n) { (void)o; OUT("int %ld\n", (long)n); if (stub_on_outlet) stub_on_outlet(); return NULL; }
 void* outlet_float(t_outlet* o, double f) { (void)o; OUT("float %g\n", f); return NULL; }
 void* outlet_anything(t_outlet* o, t_symbol* s, short ac, t_atom* av) { (void)o; (void)ac; (void)av; OUT("sym %s\n", s->s_name); return NULL; }
 void* outlet_list(t_outlet* o, t_symbol* s, short ac, t_atom* av)

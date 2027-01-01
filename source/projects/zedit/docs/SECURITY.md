@@ -28,5 +28,5 @@ If another program uses the code first, the page reports that it was already use
 
 - A program running as the same user that reads the memory or session storage of the browser or Max, or uses the login code before the page does.
 - Code sent with the token. The sandbox in `py.h` removes some builtins and limits imports, but Python code can escape it: `().__class__.__base__.__subclasses__()` reaches the `os` module. Treat it as protection against mistakes.
-- Resource use: there is no limit on time or memory.
+- Resource use: there is no limit on memory, and none on time unless `@timeout` is set.
 - Forwarding the port (`ssh -L`, a proxy). Only the token then protects the api, and traffic is not encrypted by zedit.

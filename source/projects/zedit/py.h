@@ -38,6 +38,10 @@ extern "C" {
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
 
+#include <pthread.h>
+#include <stdatomic.h>
+#include <time.h>
+
 
 // data structure declaration
 typedef struct t_py t_py;
@@ -69,6 +73,11 @@ char* py_exec_single_input_with_output(t_py* x, const char* code);
 
 // raise KeyboardInterrupt in code run by the two functions above
 void py_interrupt(t_py* x);
+
+// Stop code run by any function here after `ms`, with the exception CodeTimeout.
+// 0: never, the default. Code run from an outlet also obeys the caller's limit.
+// One long call in C is not interrupted.
+void py_set_timeout(t_py* x, long ms);
 
 // before the main thread waits for a thread that may run Python
 PyThreadState* py_unlock(void);
@@ -126,6 +135,7 @@ struct t_py
     t_symbol* p_code_filepath;              /*!< filepath to python file to execfile */
     PyObject* p_globals;                    /*!< per object 'globals' python namespace */
     unsigned long p_running;                /*!< thread running captured code, or 0; guarded by the GIL */
+    atomic_long p_timeout;                  /*!< limit for code in ms, or 0 */
 };
 
 // clang-format on
@@ -386,6 +396,10 @@ static const char* py_support_source =
     "import io, sys, threading, traceback\n"
     "_local = threading.local()\n"
     "\n"
+    "class CodeTimeout(BaseException):  # not caught by `except Exception`\n"
+    "    def __init__(self, text='stopped by @timeout'):\n"
+    "        super().__init__(text)\n"
+    "\n"
     "class _Stream:\n"
     "    def __init__(self, base):\n"
     "        self._base = base\n"
@@ -449,6 +463,141 @@ static int py_load_support(void)
 }
 
 // ---------------------------------------------------------------------------------------
+// TIMEOUT
+
+/**
+ * @brief One entry into Python, on the stack between py_begin() and py_end()
+ *
+ * A thread can have several: an outlet can lead to another message.
+ */
+typedef struct py_run {
+    PyGILState_STATE gstate;
+    unsigned long thread;
+    int64_t deadline;    // ms; 0: no limit
+    int expired;         // CodeTimeout has been raised
+    struct py_run* next; // the run entered before, of any thread
+} py_run;
+
+// Lock order: GIL, then py_runs_lock.
+static pthread_mutex_t py_runs_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t py_runs_changed = PTHREAD_COND_INITIALIZER;
+static py_run* py_runs = NULL;
+static int py_watching = 0;
+
+static int64_t py_now_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+/**
+ * @brief Thread that raises CodeTimeout in runs past their deadline
+ */
+static void* py_watch(void* unused)
+{
+    (void)unused;
+    pthread_mutex_lock(&py_runs_lock);
+    for (;;) {
+        int64_t now = py_now_ms();
+        int64_t next = 0;
+        for (py_run* run = py_runs; run; run = run->next) {
+            if (run->deadline && !run->expired && (next == 0 || run->deadline < next))
+                next = run->deadline;
+        }
+        if (next == 0) {
+            pthread_cond_wait(&py_runs_changed, &py_runs_lock);
+        } else if (next > now) {
+            struct timespec until;
+            clock_gettime(CLOCK_REALTIME, &until);
+            int64_t ns = until.tv_nsec + (next - now) % 1000 * 1000000;
+            until.tv_sec += (time_t)((next - now) / 1000 + ns / 1000000000);
+            until.tv_nsec = (long)(ns % 1000000000);
+            pthread_cond_timedwait(&py_runs_changed, &py_runs_lock, &until);
+        } else {
+            pthread_mutex_unlock(&py_runs_lock);
+            PyGILState_STATE gstate = PyGILState_Ensure();
+            pthread_mutex_lock(&py_runs_lock);
+            PyObject* exc = py_support ? PyDict_GetItemString(py_support, "CodeTimeout") : NULL;
+            now = py_now_ms();
+            for (py_run* run = py_runs; run; run = run->next) { // those still there
+                if (run->deadline && !run->expired && run->deadline <= now) {
+                    run->expired = 1;
+                    PyThreadState_SetAsyncExc(run->thread, exc ? exc : PyExc_TimeoutError);
+                }
+            }
+            pthread_mutex_unlock(&py_runs_lock);
+            PyGILState_Release(gstate);
+            pthread_mutex_lock(&py_runs_lock);
+        }
+    }
+    return NULL;
+}
+
+/**
+ * @brief Take the GIL to run code of x, under its time limit
+ */
+static void py_begin(t_py* x, py_run* run)
+{
+    long ms = atomic_load(&x->p_timeout);
+
+    run->gstate = PyGILState_Ensure();
+    run->thread = PyThread_get_thread_ident();
+    run->deadline = ms > 0 ? py_now_ms() + ms : 0;
+    run->expired = 0;
+
+    pthread_mutex_lock(&py_runs_lock);
+    if (run->deadline && !py_watching) {
+        pthread_t thread;
+        if (pthread_create(&thread, NULL, py_watch, NULL) == 0) {
+            pthread_detach(thread);
+            py_watching = 1;
+        }
+    }
+    run->next = py_runs;
+    py_runs = run;
+    if (run->deadline)
+        pthread_cond_signal(&py_runs_changed);
+    int unlimited = run->deadline && !py_watching;
+    pthread_mutex_unlock(&py_runs_lock);
+
+    if (unlimited)
+        py_error(x, (char*)"could not start the timeout thread: code runs without a limit");
+}
+
+/**
+ * @brief Release the GIL. Every py_begin() needs one, on the same thread.
+ */
+static void py_end(py_run* run)
+{
+    int expired = run->expired;
+
+    pthread_mutex_lock(&py_runs_lock);
+    py_run** link = &py_runs;
+    while (*link != run)
+        link = &(*link)->next;
+    *link = run->next;
+    for (py_run* r = py_runs; r; r = r->next) {
+        if (r->thread == run->thread && r->expired) {
+            // raised in this inner run instead: raise it again in the outer one
+            r->expired = 0;
+            expired = 1;
+            pthread_cond_signal(&py_runs_changed);
+        }
+    }
+    pthread_mutex_unlock(&py_runs_lock);
+
+    if (expired) // it may not have arrived: keep it from the thread's next run
+        PyThreadState_SetAsyncExc(run->thread, NULL);
+    PyGILState_Release(run->gstate);
+}
+
+void py_set_timeout(t_py* x, long ms)
+{
+    atomic_store(&x->p_timeout, ms > 0 ? ms : 0);
+}
+
+// ---------------------------------------------------------------------------------------
 // OBJECT INIT / FREE
 
 /**
@@ -500,6 +649,7 @@ t_py* py_init(t_class* c)
     x->p_code_path = 0;
     x->p_code_filepath = gensym("");
     x->p_running = 0;
+    atomic_init(&x->p_timeout, 0);
 
     if (initialize) {
 #if PY_VERSION_HEX < 0x0308000
@@ -1160,8 +1310,8 @@ t_max_err py_handle_output(t_py* x, void* outlet, PyObject* pval)
  */
 t_max_err py_import(t_py* x, t_symbol* s)
 {
-    PyGILState_STATE gstate;
-    gstate = PyGILState_Ensure();
+    py_run run;
+    py_begin(x, &run);
 
     PyObject* x_module = NULL;
 
@@ -1171,7 +1321,7 @@ t_max_err py_import(t_py* x, t_symbol* s)
         // Validate module against whitelist when sandboxing is enabled
         if (!py_is_module_allowed(s->s_name)) {
             py_error(x, (char*)"Module '%s' not allowed in sandboxed environment", s->s_name);
-            PyGILState_Release(gstate);
+            py_end(&run);
             return MAX_ERR_GENERIC;
         }
 #endif
@@ -1184,12 +1334,12 @@ t_max_err py_import(t_py* x, t_symbol* s)
         Py_DECREF(x_module);
         py_log(x, (char*)"imported: %s", s->s_name);
     }
-    PyGILState_Release(gstate);
+    py_end(&run);
     return MAX_ERR_NONE;
 
 error:
     py_handle_error(x, (char*)"import %s", s->s_name);
-    PyGILState_Release(gstate);
+    py_end(&run);
     return MAX_ERR_GENERIC;
 }
 
@@ -1211,8 +1361,8 @@ t_max_err py_eval(t_py* x, t_symbol* s, void* outlet)
         return MAX_ERR_GENERIC;
     }
 
-    PyGILState_STATE gstate;
-    gstate = PyGILState_Ensure();
+    py_run run;
+    py_begin(x, &run);
 
     py_log(x, (char*)"eval %s", s->s_name);
 
@@ -1221,11 +1371,11 @@ t_max_err py_eval(t_py* x, t_symbol* s, void* outlet)
 
     if (pval != NULL) {
         py_handle_output(x, outlet, pval);
-        PyGILState_Release(gstate);
+        py_end(&run);
         return MAX_ERR_NONE;
     } else {
         py_handle_error(x, (char*)"eval %s", s->s_name);
-        PyGILState_Release(gstate);
+        py_end(&run);
         return MAX_ERR_GENERIC;
     }
 }
@@ -1247,8 +1397,8 @@ t_max_err py_exec_file_input(t_py* x, const char* code)
         return MAX_ERR_GENERIC;
     }
 
-    PyGILState_STATE gstate;
-    gstate = PyGILState_Ensure();
+    py_run run;
+    py_begin(x, &run);
 
     PyObject* pval = NULL;
 
@@ -1257,7 +1407,7 @@ t_max_err py_exec_file_input(t_py* x, const char* code)
         goto error;
     }
     Py_DECREF(pval);
-    PyGILState_Release(gstate);
+    py_end(&run);
 
     py_log(x, (char*)"py_exec_file_input");
     return MAX_ERR_NONE;
@@ -1265,7 +1415,7 @@ t_max_err py_exec_file_input(t_py* x, const char* code)
 error:
     py_handle_error(x, (char*)"py_exec_file_input");
     Py_XDECREF(pval);
-    PyGILState_Release(gstate);
+    py_end(&run);
     return MAX_ERR_GENERIC;
 }
 
@@ -1286,8 +1436,8 @@ t_max_err py_exec_single_input(t_py* x, const char* code)
         return MAX_ERR_GENERIC;
     }
 
-    PyGILState_STATE gstate;
-    gstate = PyGILState_Ensure();
+    py_run run;
+    py_begin(x, &run);
 
     PyObject* pval = NULL;
 
@@ -1296,7 +1446,7 @@ t_max_err py_exec_single_input(t_py* x, const char* code)
         goto error;
     }
     Py_DECREF(pval);
-    PyGILState_Release(gstate);
+    py_end(&run);
 
     py_log(x, (char*)"py_exec_single_input");
     return MAX_ERR_NONE;
@@ -1304,7 +1454,7 @@ t_max_err py_exec_single_input(t_py* x, const char* code)
 error:
     py_handle_error(x, (char*)"py_exec_single_input");
     Py_XDECREF(pval);
-    PyGILState_Release(gstate);
+    py_end(&run);
     return MAX_ERR_GENERIC;
 }
 
@@ -1323,14 +1473,15 @@ static char* py_run_captured(t_py* x, const char* code, const char* mode)
         return strdup("Error: code too large\n");
     }
 
-    PyGILState_STATE gstate = PyGILState_Ensure();
+    py_run run;
+    py_begin(x, &run);
 
     char* output = NULL;
     unsigned long thread = PyThread_get_thread_ident();
-    PyObject* run = py_support ? PyDict_GetItemString(py_support, "run") : NULL; // borrowed
+    PyObject* func = py_support ? PyDict_GetItemString(py_support, "run") : NULL; // borrowed
 
     x->p_running = thread;
-    PyObject* pval = run ? PyObject_CallFunction(run, "ssO", code, mode, x->p_globals) : NULL;
+    PyObject* pval = func ? PyObject_CallFunction(func, "ssO", code, mode, x->p_globals) : NULL;
     if (x->p_running == thread) {
         x->p_running = 0;
     }
@@ -1343,7 +1494,7 @@ static char* py_run_captured(t_py* x, const char* code, const char* mode)
         output = strdup("Error: interrupted\n");
     }
     Py_XDECREF(pval);
-    PyGILState_Release(gstate);
+    py_end(&run);
     return output;
 }
 
@@ -1415,17 +1566,17 @@ t_max_err py_exec(t_py* x, t_symbol* s)
         return MAX_ERR_GENERIC;
     }
 
-    PyGILState_STATE gstate;
-    gstate = PyGILState_Ensure();
+    py_run run;
+    py_begin(x, &run);
 
     PyObject* pval = NULL;
 
-    pval = PyRun_String(s->s_name, Py_single_input, x->p_globals, x->p_globals);
+    pval = PyRun_String(s->s_name, Py_file_input, x->p_globals, x->p_globals);
     if (pval == NULL) {
         goto error;
     }
     Py_DECREF(pval);
-    PyGILState_Release(gstate);
+    py_end(&run);
 
     py_log(x, (char*)"exec %s", s->s_name);
     return MAX_ERR_NONE;
@@ -1433,7 +1584,7 @@ t_max_err py_exec(t_py* x, t_symbol* s)
 error:
     py_handle_error(x, (char*)"exec %s", s->s_name);
     Py_XDECREF(pval);
-    PyGILState_Release(gstate);
+    py_end(&run);
     return MAX_ERR_GENERIC;
 }
 
@@ -1446,8 +1597,8 @@ error:
  */
 t_max_err py_execfile(t_py* x, t_symbol* s)
 {
-    PyGILState_STATE gstate;
-    gstate = PyGILState_Ensure();
+    py_run run;
+    py_begin(x, &run);
 
     PyObject* pval = NULL;
     FILE* fhandle = NULL;
@@ -1487,13 +1638,13 @@ t_max_err py_execfile(t_py* x, t_symbol* s)
     // success cleanup
     fclose(fhandle);
     Py_DECREF(pval);
-    PyGILState_Release(gstate);
+    py_end(&run);
     return MAX_ERR_NONE;
 
 error:
     py_handle_error(x, (char*)"execfile");
     Py_XDECREF(pval);
-    PyGILState_Release(gstate);
+    py_end(&run);
     return MAX_ERR_GENERIC;
 }
 
@@ -1577,7 +1728,8 @@ error:
 t_max_err py_eval_text(t_py* x, long argc, t_atom* argv, int offset,
                        void* outlet)
 {
-    PyGILState_STATE gstate = PyGILState_Ensure();
+    py_run run;
+    py_begin(x, &run);
 
     long textsize = 0;
     char* text = NULL;
@@ -1598,7 +1750,8 @@ t_max_err py_eval_text(t_py* x, long argc, t_atom* argv, int offset,
 
     if (co == NULL && PyErr_ExceptionMatches(PyExc_SyntaxError)) {
         PyErr_Clear();
-        co = Py_CompileString(text, x->p_name->s_name, Py_single_input);
+        // not Py_single_input: it needs a newline after `for ...: ...`
+        co = Py_CompileString(text, x->p_name->s_name, Py_file_input);
         is_eval = 0;
     }
     sysmem_freeptr(text);
@@ -1617,12 +1770,12 @@ t_max_err py_eval_text(t_py* x, long argc, t_atom* argv, int offset,
     } else {
         Py_DECREF(pval);
     }
-    PyGILState_Release(gstate);
+    py_end(&run);
     return MAX_ERR_NONE;
 
 error:
     py_handle_error(x, (char*)"python code evaluation failed");
-    PyGILState_Release(gstate);
+    py_end(&run);
     return MAX_ERR_GENERIC;
 }
 
@@ -1643,8 +1796,8 @@ error:
  */
 t_max_err py_call(t_py* x, t_symbol* s, long argc, t_atom* argv, void* outlet)
 {
-    PyGILState_STATE gstate;
-    gstate = PyGILState_Ensure();
+    py_run run;
+    py_begin(x, &run);
 
     char* callable_name = NULL;
     PyObject* py_argslist = NULL;
@@ -1709,7 +1862,7 @@ handle_output:
     Py_XDECREF(py_callable);
     Py_XDECREF(py_argslist);
     Py_XDECREF(py_args);
-    PyGILState_Release(gstate);
+    py_end(&run);
     return MAX_ERR_NONE;
 
 error:
@@ -1719,7 +1872,7 @@ error:
     Py_XDECREF(py_argslist);
     Py_XDECREF(py_args);
     Py_XDECREF(pval);
-    PyGILState_Release(gstate);
+    py_end(&run);
     return MAX_ERR_GENERIC;
 }
 
@@ -1882,8 +2035,8 @@ t_max_err py_anything(t_py* x, t_symbol* s, long argc, t_atom* argv,
  */
 t_max_err py_pipe(t_py* x, t_symbol* s, long argc, t_atom* argv, void* outlet)
 {
-    PyGILState_STATE gstate;
-    gstate = PyGILState_Ensure();
+    py_run run;
+    py_begin(x, &run);
 
     long textsize = 0;
     char* text = NULL;
@@ -1924,7 +2077,7 @@ t_max_err py_pipe(t_py* x, t_symbol* s, long argc, t_atom* argv, void* outlet)
             Py_XDECREF(pval);
         }
 
-        PyGILState_Release(gstate);
+        py_end(&run);
         return MAX_ERR_NONE;
     } else {
         goto error;
@@ -1933,7 +2086,7 @@ t_max_err py_pipe(t_py* x, t_symbol* s, long argc, t_atom* argv, void* outlet)
 error:
     py_handle_error(x, (char*)"pipe failed");
     Py_XDECREF(pval);
-    PyGILState_Release(gstate);
+    py_end(&run);
     return MAX_ERR_GENERIC;
 }
 

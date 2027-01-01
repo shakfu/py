@@ -63,6 +63,10 @@ There is also a node-for-max variation on (1) using expressjs as the webserver.
 | `url` | Post the editor's address, with a new login code, to the Max console |
 | `cancel` | Stop the webserver, interrupting code that still runs |
 
+| Attribute | Does |
+|---|---|
+| `@timeout <ms>` | Stop code that runs longer, from a message or the editor. 0, the default, is no limit |
+
 The address works once, within 2 minutes. Send `open` again for another tab.
 
 Each `[zedit]` has its own port, token and Python namespace.
@@ -92,7 +96,9 @@ curl -H "Authorization: Bearer $TOKEN" -d '{"content": "print(123)"}' $BASE/api/
 
 - `py.h` posts to the Max console from the webserver thread, so messages can appear late.
 - Code runs on the webserver thread, one request at a time. `cancel`, `start` and deleting the object interrupt it with `KeyboardInterrupt`. Code that does not stop within 2 seconds, such as `time.sleep(60)` or a loop that catches `KeyboardInterrupt`, continues in the background.
-- A single long operation in C that keeps the GIL, such as `10**10**8`, blocks Max until it ends. Python cannot interrupt it.
+- Code sent as a message runs on Max's main thread. Without `@timeout`, an endless loop there hangs Max.
+- A single long operation in C that keeps the GIL, such as `10**10**8`, blocks Max until it ends, from a message or the editor. Neither `@timeout` nor `cancel` interrupts it.
+- `@timeout` raises `CodeTimeout`, which `except Exception` does not catch. Code with a bare `except:` or `except BaseException:` can go on.
 
 ## Future Direction
 
