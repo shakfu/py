@@ -27,7 +27,6 @@ Extension Classes:
 - PyExternal: wrapper for the `py` external
 - PyMxObject: same as PyExternal
 - Clock: wrapper for a clock object
-- TimeObject: wrapper for a timeobject
 - ITM: wrapper for an itm object
 - SysThread: wrapper for Max t_systhread objects (threading)
 - SysThreadMutex: wrapper for Max t_systhread_mutex objects (mutex locks)
@@ -58,8 +57,8 @@ Helper Functions:
 The module provides both low-level Cython access to the C API as well as higher-level
 Python wrappers for use in python scripts run by the `py` external.
 
-see: `py-js/source/projects/py/api.md` for further details
-     `py-js/examples/tests` and `py-js/patchers/tests/test_api` for examples of using
+see: `docs/api.md` for a guide
+     `examples/tests` and `patchers/tests/test_api` for examples of using
       the `api` module in python code and Max patchers respectively.
 """
 
@@ -69,6 +68,7 @@ from typing import Any, NamedTuple, Optional
 MAX_FILENAME_CHARS: int
 MAX_PATH_CHARS: int
 DEBUG: int
+__version__: Any
 
 
 class Rect(NamedTuple):
@@ -89,6 +89,8 @@ class Rgba(NamedTuple):
     green: Any
     blue: Any
     alpha: Any
+_TEMPO_VALUE: Any
+_FIXED_VALUE: Any
 
 
 def fourchar_to_int(code: str) -> int:
@@ -109,7 +111,18 @@ def int_to_fourchar(n: int) -> str:
     ...
 
 
-class MaxObject:
+class MaxRef:
+    """Base of the wrappers of objects that Max can delete.
+
+    Once Max deletes the object, as when a user deletes its box, `exists()` is False
+    and the other methods raise RuntimeError. An undo makes a new object: get it again.
+    """
+    def exists(self) -> bool:
+        """Whether the Max object still exists."""
+        ...
+
+
+class MaxObject(MaxRef):
     """An generic wrapper for a Max t_object
 
     """
@@ -884,12 +897,6 @@ class Database:
     def close(self):
         """Close the database."""
         ...
-    def query_table_new(self, tablename: str):
-        """Create a new table."""
-        ...
-    def query_table_addcolumn(self, tablename: str, columnname: str, columntype: str, flags: str):
-        """Add a column to a table."""
-        ...
     def transaction_start(self):
         """Start a transaction."""
         ...
@@ -1268,7 +1275,7 @@ class AtomArray:
         ...
 
 
-class Patcher:
+class Patcher(MaxRef):
     """A wrapper class for a Max patcher."""
     def __repr__(self) -> str: ...
     def is_patcher(self) -> bool:
@@ -1598,7 +1605,7 @@ class Patcher:
         ...
 
 
-class Box:
+class Box(MaxRef):
     """Wraps a Max t_jbox user-interface object."""
     def __repr__(self) -> str: ...
     @property
@@ -1726,11 +1733,11 @@ class Box:
         ...
 
 
-class Patchline:
+class Patchline(MaxRef):
     """Wraps a Max patchline (patch cord) object."""
     def __repr__(self) -> str: ...
     def is_null(self) -> bool:
-        """Check if patchline pointer is null."""
+        """Whether there is no patchline, or Max deleted it."""
         ...
     def get_box1(self) -> Box:
         """Get the source box."""
@@ -1760,7 +1767,7 @@ class Patchline:
         """Get the next patchline in the linked list."""
         ...
     def pointer(self) -> int:
-        """Get the raw pointer value."""
+        """Get the raw pointer value: 0 without a patchline."""
         ...
 
 
@@ -1813,11 +1820,11 @@ class Outlet:
     def symbol(self, sym: str):
         """Send a symbol message."""
         ...
-    def list(self, values: list):
-        """Send a list message."""
+    def list(self, values):
+        """Send a list message: values is a list or tuple."""
         ...
-    def anything(self, symbol: str, values: list):
-        """Send an arbitrary message."""
+    def anything(self, symbol: str, *args):
+        """Send any message: anything("note", 60, 100), or with one list of the arguments."""
         ...
     def pointer(self) -> int:
         """Get the raw pointer value."""
@@ -1906,7 +1913,10 @@ class Symbol:
 
 
 class Matrix:
-    """Interface to an existing Max jitter matrix."""
+    """Interface to an existing Max jitter matrix.
+
+    Each use looks the matrix up by name, and raises ValueError if there is none.
+    """
     name: str
     def __init__(self, name: str): ...
     def __getbuffer__(self, buffer: Any, flags: int): ...
@@ -1981,7 +1991,7 @@ class Matrix:
         """total number of `cell` in a single matrix"""
         ...
     def is_matrix(self) -> bool:
-        """Checks if matrix pointer refers to an actual matrix"""
+        """Whether a matrix of this name exists"""
         ...
     def is_char_matrix(self) -> bool: ...
     def is_long_matrix(self) -> bool: ...
@@ -3822,48 +3832,79 @@ class ITM:
 
 
 class TimeObject:
-    """A wrapper class for Max time objects.
+    """A time value with units that can call a Python function in transport time.
 
-    TimeObject provides high-level tempo-based scheduling functionality.
+        t = api.TimeObject(callback)
+        t.delay("4n")
+
+    Values, as in Max: a number is ms; "4n", "8nt", "1.2.0" (bars.beats.units),
+    "480 ticks", "500 ms", "2 hz", "22050 samples", "00:00:01.5".
+
+    A delay in note values, bars or ticks follows the tempo and waits while the
+    transport is stopped. The others do not need the transport. The callback runs on
+    the main thread. The TimeObject stops when its `py` object is deleted.
     """
+    @property
+    def callback(self) -> object: ...
+    def __init__(self, callback=..., value=..., quantize=..., transport=...):
+        """Create a new TimeObject.
+
+        Args:
+            callback: function called without arguments; only delay() and tick() need it
+            value: the time value
+            quantize: delay() ends on a multiple of this tempo-relative value, such as "4n"
+            transport: name of a transport (None for the global one)
+        """
+        ...
     def __repr__(self): ...
+    @property
+    def value(self):
+        """The time value as it was set. A new value applies from the next delay()."""
+        ...
+    @value.setter
+    def value(self, value): ...
+    @property
+    def quantize(self):
+        """delay() ends on a multiple of this tempo-relative value. None: no quantization."""
+        ...
+    @quantize.setter
+    def quantize(self, value): ...
+    def delay(self, value=...):
+        """Call the callback once, after the time value. Replaces a delay that is still running.
+
+        Args:
+            value: a new time value (None to keep the current one)
+        """
+        ...
     def stop(self):
-        """Stop the currently scheduled time object."""
+        """Cancel the delay, and a callback that waits for the main thread."""
         ...
     def tick(self):
-        """Execute the time object's task and reschedule if needed."""
+        """Call the callback now. A running delay starts again."""
         ...
     @property
     def ms(self):
-        """Get the time object's value in milliseconds."""
+        """The time value in milliseconds, at the current tempo. Can be set."""
         ...
+    @ms.setter
+    def ms(self, value): ...
     @property
     def ticks(self):
-        """Get the time object's value in ticks."""
+        """The time value in ticks, at the current tempo. Can be set."""
         ...
+    @ticks.setter
+    def ticks(self, value): ...
     @property
     def is_fixed(self):
-        """Check if this time object uses fixed (ms-based) values.
-
-        Returns:
-            True if fixed, False if tempo-relative
-        """
+        """True if the value is in ms, hz, samples or hh:mm:ss, False if it is tempo-relative."""
         ...
     @property
     def phase(self):
-        """Get the phase information from the associated ITM.
-
-        Returns:
-            Tuple of (phase, slope, ticks)
-        """
+        """The position of the transport within the time value: (phase, slope, ticks)."""
         ...
     @property
     def itm(self):
-        """Get the ITM object associated with this time object.
-
-        Returns:
-            ITM instance
-        """
+        """The ITM of its transport."""
         ...
 
 
@@ -4214,10 +4255,25 @@ def get_outlet() -> Outlet:
     ...
 
 
-def preset_store(message: str, *args):
-    """Save a message in the [preset] that is storing. Recall sends it to the `py` object.
+def external(cls):
+    """Decorator: the class that makes a [py_ext] object of this script."""
+    ...
 
-    Only for the code of @onpreset.
+
+def _ext_outlets() -> tuple:
+    """The outlets of the [py_ext] whose code runs. It sets them as self._outlets."""
+    ...
+
+
+def value_changed():
+    """Tell [pattr] that getvalue() of this [py_ext] script returns a new value."""
+    ...
+
+
+def preset_store(message: str, *args):
+    """Save a message in the [preset] that is storing. Recall sends it to the object.
+
+    Only for the code of @onpreset, and the preset method of a [py_ext] script.
 
         preset_store("exec", f"x = {x!r}")
 
@@ -4268,8 +4324,8 @@ def get_buffer(name: str) -> Buffer:
     ...
 
 
-def get_max():
-    """Get the Max object."""
+def get_max() -> Max:
+    """Get the Max application."""
     ...
 
 

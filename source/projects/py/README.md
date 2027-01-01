@@ -11,11 +11,11 @@ A powerful Python integration for Max/MSP that embeds a Python3 interpreter dire
   - [Pre-built Externals](#pre-built-externals)
   - [Building from Source](#building-from-source)
 - [Basic Usage](#basic-usage)
+- [Writing a Max Object in Python](#writing-a-max-object-in-python)
 - [Function Caching and Memoization](#function-caching-and-memoization)
 - [Architecture](#architecture)
 - [Advanced Features](#advanced-features)
   - [API Module](#api-module)
-  - [Scripting Max with Python](#scripting-max-with-python)
   - [Editor Integration](#editor-integration)
 - [Build Variants](#build-variants)
 - [Deployment](#deployment)
@@ -152,26 +152,18 @@ Without `@fn`, numbers go to the active cached function (next section). `set_fun
 
 ## Time Limit
 
-`@max_execution_time <ms>` stops code that runs longer. It raises `CodeTimeout`, which `except Exception` does not catch. 0, the default, is no limit. The limit covers messages, the editor, `py_repl` and `api.Clock` callbacks, and includes the time of objects that the code sends to. It cannot interrupt one long call in C, such as a large NumPy operation.
+`@max_execution_time <ms>` stops code that runs longer. It raises `CodeTimeout`, which `except Exception` does not catch. 0, the default, is no limit. The limit covers messages, the editor, `py_repl`, and `api.Clock` and `api.TimeObject` callbacks, and includes the time of objects that the code sends to. It cannot interrupt one long call in C, such as a large NumPy operation.
 
 ## Timing
 
-`api.schedule` sends a message at a scheduler time. Max sends it without running Python, so a busy script does not delay it. Turn on Options > Overdrive.
+| To | Use |
+|-|-|
+| send a message at an exact time | `api.schedule` |
+| play steps with exact output times | the module `clocking` |
+| call a function after some ms | `api.Clock` |
+| call a function after a musical duration | `api.TimeObject` |
 
-```python
-import api
-
-outlet = api.get_outlet()
-now = api.clock_getftime()
-api.schedule(now + 250, outlet, "list", 60, 100)
-api.unschedule(outlet)      # drop what is not sent yet
-```
-
-Three modules build on it. Their docstrings describe the options.
-
-- `clocking`: `Metro` calls a function for each step, 100 ms ahead.
-- `sequencer`: `Pattern` holds notes, chords and rests.
-- `music`: scales, chords and note names.
+See [Timing](../../../docs/api.md#timing) in the `api` guide. Two more modules come with `py`: `sequencer` (patterns of notes, chords and rests) and `music` (scales, chords and note names). Their docstrings describe the options:
 
 ```python
 import api, clocking, sequencer
@@ -182,7 +174,11 @@ metro = clocking.Metro(lambda n, time: pattern.play(n, time, metro, outlet), bpm
 metro.start()               # metro.stop() stops it
 ```
 
-`api.Clock(callback)` calls a function after `delay(ms)`, on the main thread. Keep a reference to it: an unreferenced `Clock` is freed and does not call. Clocks and scheduled messages stop when their `py` object is deleted.
+From the patch, `sched` calls a function once after some ms. The time must be a float, and a new `sched` replaces one that waits:
+
+```text
+[sched 1000. my_function arg1 arg2]
+```
 
 ## Presets
 
@@ -196,6 +192,49 @@ def save():
 ```text
 [py @onpreset save()]
 ```
+
+## Writing a Max Object in Python
+
+`[py_ext script.py]` is an object that a Python class defines. The script is in Max's search path:
+
+```python
+import api
+
+@api.external
+class Scale:
+    def __init__(self):
+        self.inlets = 2         # 1 to 16, default 1
+        self.outlets = 1
+        self.factor = 1.0
+
+    def float(self, f):
+        if self.inlet == 1:     # the right inlet
+            self.factor = f
+        else:
+            self._outlets[0].float(f * self.factor)
+```
+
+- A message calls the method of its name: `bang()`, `int(n)`, `float(f)`, `list(*items)`, and any other, as `reset()`. `anything(name, *args)` gets the messages without a method. Without it they are an error. An `int` does not call `float`.
+- The object itself handles `reload`, `load <file>` and its attributes. Methods whose names start with `_` cannot be called from Max.
+- `self._outlets[i]` has `bang`, `int`, `float`, `list` and `anything(name, *args)`. It exists after `__init__`.
+- A class named `External` needs no decorator.
+- Each object has its own namespace. Modules, also those beside the script, are shared: import one to share data.
+
+**Reload.** `reload`, a save in the editor (double-click), or with `@autowatch 1` a save in any editor, runs the script again and makes a new instance. The state of the last one is lost. Inlets and outlets are added and removed at the right, so the others keep their patch cords. If the script does not load, the last instance stays.
+
+**State.** All three methods are optional:
+
+| Method | For |
+|-|-|
+| `preset()` | `[preset]` is storing: call `api.preset_store("set", self.value)`, and recall sends `set <value>` |
+| `getvalue()` | `[pattr]` reads the value: a number, a string or a list of at most 255 |
+| `setvalue(*values)` | `[pattr]` sets it |
+
+Call `api.value_changed()` when the script changes its value, so that `[pattr]` reads it.
+
+**Threads.** The script runs on the main thread. Messages from the scheduler wait for it, so for exact timing use `api.schedule` or the module `clocking`. `@max_execution_time` stops a script that runs too long.
+
+`py.mxo` contains `py_ext`. Max finds it with `init/py-objectmappings.txt`, which it reads when it starts; a standalone needs this file too. Examples are in `examples/py_ext`.
 
 ## Function Caching and Memoization
 
@@ -362,7 +401,7 @@ The `py` external consists of three integrated components:
 
 ### API Module
 
-The built-in `api` module provides Python access to Max C-API functionality:
+The built-in `api` module provides Python access to Max C-API functionality. [docs/api.md](../../../docs/api.md) is the guide.
 
 ```python
 import api
@@ -377,7 +416,7 @@ def process_buffer(name: str, sample_file: str) -> np.array:
     # Apply signal processing
     t = np.linspace(0, 1, buf.n_samples, endpoint=False)
     processed = signal.sawtooth(2 * np.pi * 5 * t)
-    buf.set_samples(processed)
+    buf.set_samples(processed.astype(np.float32))
 
     api.post(f"Processed {buf.n_samples} samples in buffer {name}")
     return processed
@@ -392,43 +431,7 @@ def process_buffer(name: str, sample_file: str) -> np.array:
 - `Dictionary` - Max dictionary objects
 - `Database` - Max database functionality
 
-### Samples of a buffer~
-
-To keep samples, copy them. A copy stays valid whatever happens to the `buffer~`:
-
-```python
-a = np.array(buf)           # float32; (frames, channels) if there are several channels
-a *= 0.5
-buf.set_samples(a.ravel())
-```
-
-`np.asarray(buf)` and `memoryview(buf)` are views, which edit the `buffer~` in place. Use them only briefly:
-
-```python
-with memoryview(buf) as v:  # 1 channel
-    v[:] = samples
-```
-
-Do not use a view after its `buffer~` or `py` object is deleted: it can crash Max. The console shows an error if a view was in use then.
-
-### Scripting Max with Python
-
-**Inter-object Communication:**
-
-```python
-# Scan patcher for named objects
-api.send("scan")
-
-# Send messages to Max objects
-api.send("mydac~", "start")
-api.send("myslider", "set", 127)
-```
-
-**Scheduler Integration:**
-
-```text
-[sched 1000 my_function arg1 arg2]  # Call function after 1 second
-```
+The guide also covers the [samples of a `buffer~`](../../../docs/api.md#samples-buffer), [objects that Max can delete](../../../docs/api.md#two-rules) and [patcher scripting](../../../docs/api.md#patcher-scripting).
 
 ### Editor Integration
 

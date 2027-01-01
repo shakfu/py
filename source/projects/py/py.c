@@ -35,6 +35,7 @@
 t_class* py_class; // global pointer to object class
 
 static atomic_long py_global_obj_count = 0; // when 0 then free interpreter (atomic)
+static atomic_long py_ext_count = 0; // the [py_ext] objects among them
 
 static t_hashtab* py_global_registry = NULL; // global object lookups
 static t_systhread_mutex py_global_registry_mutex = NULL; // mutex for registry access
@@ -136,12 +137,15 @@ static void py_end(py_scope* scope)
     py_scope_end(scope);
 }
 
-/* api.schedule and api.Clock */
+/* api.schedule, api.Clock and api.TimeObject */
 #include "py_schedule.h"
 
 /* api.Buffer */
 #include "ext_buffer.h"
 #include "py_buffers.h"
+
+/* objects that the api wrappers borrow */
+#include "py_objref.h"
 
 /* the reload message */
 #include "py_reload.h"
@@ -156,6 +160,7 @@ static void py_preset(t_py* x);
 static void py_reload(t_py* x);
 static void py_quit(void* unused);
 static t_max_err py_notify(t_py* x, t_symbol* s, t_symbol* msg, void* sender, void* data);
+static void py_ext_class_init(void); // py_ext.h
 static void py_on_editor(t_py* x, long event, const char* text, const char* path);
 
 /*--------------------------------------------------------------------------*/
@@ -351,6 +356,9 @@ void ext_main(void* module_ref)
 
     py_class = c;
     quittask_install((method)py_quit, NULL);
+    py_objref_init();
+    py_timer_init();
+    py_ext_class_init();
 
 #if defined(INCLUDE_COMMONSYMS)
     common_symbols_init(); // otherwise will crash!
@@ -429,6 +437,69 @@ t_max_err py_name_attr_set(t_py* x, t_object* attr, long argc, t_atom* argv)
 /*--------------------------------------------------------------------------*/
 /* Object new, init and free */
 
+/* What [py] and [py_ext] share. Returns 0 if Python did not start: free x then. */
+static int py_setup(t_py* x, t_symbol* name, editor_handler on_editor, method run)
+{
+    x->obj.name = name;
+
+    // communication
+    x->obj.patcher = NULL;
+    x->obj.box = NULL;
+
+    // python-related
+    x->python.pythonpath = gensym("");
+
+    // text editor
+    x->editor.code = (t_handle)sysmem_newhandleclear(1); // valid empty string
+    x->editor.code_size = 0;
+    editor_init(&x->editor.window, x, on_editor);
+    x->editor.run_qelem = qelem_new(x, run);
+    x->editor.ran = 0;
+    x->editor.code_editor = NULL;
+    x->editor.code_filetype = FOUR_CHAR_CODE('TEXT');
+    x->editor.code_outtype = 0;
+    x->editor.code_filename[0] = 0;
+    x->editor.code_pathname[0] = 0;
+    x->editor.code_filepath = gensym("");
+    x->editor.autoload = 0;
+    x->editor.run_on_save = 0;
+    x->editor.run_on_close = 1;
+
+    // set default debug level
+    x->python.debug = 0;
+    atomic_init(&x->python.repl_running, 0);
+    x->python.outlet = NULL;
+    x->python.fn = gensym("");
+    x->preset.code = gensym("");
+    x->preset.storing = 0;
+
+    // set default security settings from config
+    x->security.security_mode = PY_DEFAULT_SECURITY_MODE;
+    x->security.restrict_imports = PY_DEFAULT_RESTRICT_IMPORTS;
+    x->security.restrict_file_access = PY_DEFAULT_RESTRICT_FILE_ACCESS;
+    x->security.max_execution_time = PY_DEFAULT_MAX_EXECUTION_TIME;
+
+    // clocked tasks
+    x->scheduler.clock = clock_new((t_object*)x, (method)py_task);
+    x->scheduler.sched_data = NULL;
+
+    // set patcher object
+    object_obex_lookup(x, gensym("#P"), &x->obj.patcher);
+    if (x->obj.patcher == NULL) {
+        error("py: failed to create patcher object");
+    }
+
+    // set box object
+    object_obex_lookup(x, gensym("#B"), &x->obj.box);
+    if (x->obj.box == NULL) {
+        error("py: failed to create box object");
+    }
+
+    // initialize python interpreter
+    py_init(x);
+    return x->python.globals != NULL;
+}
+
 /**
  * @brief Create new external object with optional arguments.
  *
@@ -449,83 +520,20 @@ void* py_new(t_symbol* s, long argc, t_atom* argv)
 
     if (x) {
 
-        // read current count atomically for naming decision
-        atomic_long current_count = py_global_obj_count;
-        if (current_count == 0) {
-            // if name is not set as argument then
-            // first py obj is called '__main__' by default
-            x->obj.name = gensym("__main__");
-        } else {
-            x->obj.name = symbol_unique();
-        }
         // @name must apply before py_init registers the object and names its module
-        t_symbol* requested = py_name_arg(argc, argv);
-        if (requested) {
-            x->obj.name = requested;
+        t_symbol* name = py_name_arg(argc, argv);
+        if (!name) {
+            // the first py object is called '__main__' by default
+            name = atomic_load(&py_global_obj_count) == atomic_load(&py_ext_count)
+                ? gensym("__main__") : symbol_unique();
         }
-
-        // communication
-        x->obj.patcher = NULL;
-        x->obj.box = NULL;
-
-        // python-related
-        x->python.pythonpath = gensym("");
-
-        // text editor
-        x->editor.code = (t_handle)sysmem_newhandleclear(1); // valid empty string
-        x->editor.code_size = 0;
-        editor_init(&x->editor.window, x, (editor_handler)py_on_editor);
-        x->editor.run_qelem = qelem_new(x, (method)py_run);
-        x->editor.ran = 0;
-        x->editor.code_editor = NULL;
-        x->editor.code_filetype = FOUR_CHAR_CODE('TEXT');
-        x->editor.code_outtype = 0;
-        x->editor.code_filename[0] = 0;
-        x->editor.code_pathname[0] = 0;
-        x->editor.code_filepath = gensym("");
-        x->editor.autoload = 0;
-        x->editor.run_on_save = 0;
-        x->editor.run_on_close = 1;
-
-        // set default debug level
-        x->python.debug = 0;
-        atomic_init(&x->python.repl_running, 0);
-        x->python.outlet = NULL;
-        x->python.fn = gensym("");
-        x->preset.code = gensym("");
-        x->preset.storing = 0;
-
-        // set default security settings from config
-        x->security.security_mode = PY_DEFAULT_SECURITY_MODE;
-        x->security.restrict_imports = PY_DEFAULT_RESTRICT_IMPORTS;
-        x->security.restrict_file_access = PY_DEFAULT_RESTRICT_FILE_ACCESS;
-        x->security.max_execution_time = PY_DEFAULT_MAX_EXECUTION_TIME;
-
-        // clocked tasks
-        x->scheduler.clock = clock_new((t_object*)x, (method)py_task);
-        x->scheduler.sched_data = NULL;
 
         // create outlet(s)
         x->p_outlet_right = bangout((t_object*)x);
         x->p_outlet_middle = bangout((t_object*)x);
         x->p_outlet_left = outlet_new(x, NULL);
 
-        // set patcher object
-        object_obex_lookup(x, gensym("#P"), &x->obj.patcher);
-        if (x->obj.patcher == NULL) {
-            error("py: failed to create patcher object");
-        }
-
-        // set box object
-        object_obex_lookup(x, gensym("#B"), &x->obj.box);
-        if (x->obj.box == NULL) {
-            error("py: failed to create box object");
-        }
-
-        // initialize python interpreter
-        py_init(x);
-        if (x->python.globals == NULL) {
-            // py_free skips python cleanup when globals is NULL
+        if (!py_setup(x, name, (editor_handler)py_on_editor, (method)py_run)) {
             object_free(x);
             return NULL;
         }
@@ -1628,7 +1636,9 @@ void py_bang(t_py* x)
 {
     // just a passthrough: bang out the left outlet; api calls it with the GIL held
     PyThreadState* tstate = py_gil_detach();
-    outlet_bang(x->p_outlet_left);
+    if (x->p_outlet_left) { // not while the script of a [py_ext] loads
+        outlet_bang(x->p_outlet_left);
+    }
     py_gil_attach(tstate);
 }
 
@@ -1640,7 +1650,9 @@ void py_bang(t_py* x)
 void py_bang_success(t_py* x)
 {
     PyThreadState* tstate = py_gil_detach();
-    outlet_bang(x->p_outlet_right);
+    if (x->p_outlet_right) { // not in [py_ext]
+        outlet_bang(x->p_outlet_right);
+    }
     py_gil_attach(tstate);
 }
 
@@ -1652,7 +1664,9 @@ void py_bang_success(t_py* x)
 void py_bang_failure(t_py* x)
 {
     PyThreadState* tstate = py_gil_detach();
-    outlet_bang(x->p_outlet_middle);
+    if (x->p_outlet_middle) { // not in [py_ext]
+        outlet_bang(x->p_outlet_middle);
+    }
     py_gil_attach(tstate);
 }
 
@@ -2063,6 +2077,11 @@ t_max_err py_handle_output(t_py* x, PyObject* pval)
 {
     if (pval == NULL) {
         py_error(x, "cannot handle NULL Python value");
+        return MAX_ERR_GENERIC;
+    }
+    if (!x->p_outlet_left) {
+        py_error(x, "no outlets yet: use them after __init__");
+        Py_DECREF(pval);
         return MAX_ERR_GENERIC;
     }
 
@@ -3825,6 +3844,9 @@ static void py_set_text(t_py* x, const char* text)
 
 static long py_editor_buttons(t_py* x)
 {
+    if (object_classname(x) == gensym("py_ext")) {
+        return EDITOR_SAVE | EDITOR_REVERT;
+    }
     return EDITOR_LOAD | EDITOR_RUN |
            (x->editor.window.filename[0] ? EDITOR_SAVE | EDITOR_REVERT : EDITOR_SAVE_AS);
 }
@@ -3856,14 +3878,16 @@ static int py_read_file(t_py* x, t_symbol* s)
     return py_read_text(x);
 }
 
-/* Keep the text, and write it to the file it was read from, if any. */
-static void py_save(t_py* x, const char* text)
+/* Keep the text, and write it to the file it was read from, if any. Returns 0 if it cannot. */
+static int py_save(t_py* x, const char* text)
 {
     t_editor* window = &x->editor.window;
     py_set_text(x, text);
-    if (!window->filename[0] || editor_write_file(window, py_text(x)) == MAX_ERR_NONE) {
-        editor_update(window, py_editor_buttons(x), NULL);
+    if (window->filename[0] && editor_write_file(window, py_text(x)) != MAX_ERR_NONE) {
+        return 0;
     }
+    editor_update(window, py_editor_buttons(x), NULL);
+    return 1;
 }
 
 /* Make the editor's file @file, and mark the patch as unsaved. For a file the user chose. */
@@ -4451,3 +4475,8 @@ void* py_repl_interrupt(t_py* x)
 }
 
 /* end py_repl interface: tests/repl_harness extracts the lines between the markers */
+
+/*--------------------------------------------------------------------------*/
+/* [py_ext] */
+
+#include "py_ext.h"

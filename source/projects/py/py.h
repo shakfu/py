@@ -112,7 +112,7 @@ PyObject* py_get_outlet_object(t_py* x);
 void py_set_outlet_object(t_py* x, PyObject* outlet);
 int py_preset_store(t_py* x, t_symbol* message, long ac, t_atom* av);
 
-/* api.schedule and api.Clock: py_schedule.h */
+/* api.schedule, api.Clock and api.TimeObject: py_schedule.h */
 
 struct py_clock;
 int py_schedule(double at, void* outlet, t_symbol* message, long ac, t_atom* av);
@@ -121,6 +121,9 @@ struct py_clock* py_clock_new(t_py* x, PyObject* obj);
 void py_clock_free(struct py_clock* c);
 int py_clock_delay(struct py_clock* c, double ms);
 void py_clock_unset(struct py_clock* c);
+struct py_clock* py_timer_new(t_py* x, PyObject* obj, t_symbol* transport);
+t_object* py_timer_time(struct py_clock* c);
+t_object* py_timer_quantize(struct py_clock* c);
 
 /* api.Buffer: py_buffers.h */
 struct py_buffer;
@@ -131,6 +134,13 @@ t_object* py_buffer_get(struct py_buffer* b);
 float* py_buffer_lock(struct py_buffer* b, t_object* obj, int view, long* epoch);
 void py_buffer_unlock(struct py_buffer* b, int view, long epoch);
 void py_buffer_set(struct py_buffer* b, t_symbol* name);
+
+/* objects that the api wrappers borrow: py_objref.h */
+struct py_objref;
+struct py_objref* py_objref_new(void* obj);
+void* py_objref_get(struct py_objref* r);
+void py_objref_release(struct py_objref* r);
+void py_objref_forget(void* obj);
 
 /*--------------------------------------------------------------------------*/
 /* Path helpers */
@@ -146,6 +156,8 @@ void path_join(char* destination, const char* path1, const char* path2);
 void py_bang_success(t_py* x);
 void py_bang_failure(t_py* x);
 void* get_outlet(t_py* x);
+void* py_ext_outlet(t_py* x, long i);
+int py_ext_value_changed(t_py* x);
 
 /*--------------------------------------------------------------------------*/
 /* Common handlers */

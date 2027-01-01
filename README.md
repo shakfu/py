@@ -8,6 +8,8 @@ This project develops the `py` external of the [py-js](https://github.com/shakfu
 | `py_code` | Python editor box that sends `eval` and `exec` messages to `py` | `help/py_code.maxhelp` | `docs/py_code.maxref.xml` |
 | `py_repl` | Python console box that runs code in a `py` object's namespace | `help/py_repl.maxhelp` | `docs/py_repl.maxref.xml` |
 
+`py.mxo` also holds `py_ext`, a Max object that a Python class defines: see `help/py_ext.maxhelp`. Max finds it through `init/py-objectmappings.txt`, which it reads at startup. The guide to the `api` module is [docs/api.md](docs/api.md).
+
 This is just a brief experiment to develop it individually, and does not contain anything except the minimal requirements to do. If you are interested in this external or the topic of python3 externals for Max/MSP in general, you should visit the [py-js](https://github.com/shakfu/py-js.git) project for pre-compiled binaries and extensive documentation and examples.
 
 ## Building
@@ -55,4 +57,4 @@ Before distributing a `framework-pkg` package, `make strip-support` moves the C 
 - `make stub`: regenerates `source/projects/py/api.pyi` from `api.pyx`. Needs Cython.
 - `make api`: regenerates `api.c` with Cython, then the stub. Use the Cython version named on the first line of `api.c`: another version rewrites most of the file.
 
-After editing `py_prelude.py`, `py_prelude_legacy.py` or `py_repl_support.py`, run `python3 scripts/py2c.py` in `source/projects/py` to regenerate the embedded headers. `make test` fails while `py_repl_support.h` is out of date.
+After editing `py_prelude.py`, `py_prelude_legacy.py`, `py_repl_support.py` or `py_ext_support.py`, run `python3 scripts/py2c.py` in `source/projects/py` to regenerate the embedded headers. `make test` fails while one of the last two headers is out of date.

@@ -111,7 +111,7 @@ class TestLegacy:
 
 class TestHeader:
     def test_header_matches_sources(self, tmp_path):
-        for name in ("py_prelude.py", "py_prelude_legacy.py"):
+        for name in ("py_prelude.py", "py_prelude_legacy.py", "py_repl_support.py", "py_ext_support.py"):
             shutil.copy(ROOT / name, tmp_path)
         subprocess.run(
             [sys.executable, str(ROOT / "scripts" / "py2c.py")], cwd=tmp_path, check=True

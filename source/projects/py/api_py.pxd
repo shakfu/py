@@ -7,6 +7,9 @@ cimport api_msp as mp
 from libc.stdint cimport uintptr_t
 
 
+cdef extern from "py_version.h":
+    const char* PY_MXO_VERSION
+
 cdef extern from "py.h":
 
     cdef int PY_MAX_ERROR
@@ -57,7 +60,7 @@ cdef extern from "py.h":
     void py_set_outlet_object(t_py* x, PyObject* outlet)
     int py_preset_store(t_py* x, mx.t_symbol* message, long ac, mx.t_atom* av)
 
-    # api.schedule and api.Clock
+    # api.schedule, api.Clock and api.TimeObject
 
     cdef struct py_clock:
         pass
@@ -67,6 +70,9 @@ cdef extern from "py.h":
     void py_clock_free(py_clock* c)
     int py_clock_delay(py_clock* c, double ms)
     void py_clock_unset(py_clock* c)
+    py_clock* py_timer_new(t_py* x, PyObject* obj, mx.t_symbol* transport)
+    mx.t_timeobject* py_timer_time(py_clock* c)
+    mx.t_timeobject* py_timer_quantize(py_clock* c)
 
     # api.Buffer
 
@@ -79,6 +85,15 @@ cdef extern from "py.h":
     float* py_buffer_lock(py_buffer* b, mp.t_buffer_obj* obj, int view, long* epoch) nogil
     void py_buffer_unlock(py_buffer* b, int view, long epoch) nogil
     void py_buffer_set(py_buffer* b, mx.t_symbol* name)
+
+    # objects that wrappers borrow
+
+    cdef struct py_objref:
+        pass
+    py_objref* py_objref_new(void* obj)
+    void* py_objref_get(py_objref* r)
+    void py_objref_release(py_objref* r)
+    void py_objref_forget(void* obj)
 
     # Path helpers
 
@@ -93,6 +108,8 @@ cdef extern from "py.h":
     void py_bang_success(t_py* x)
     void py_bang_failure(t_py* x)
     void* get_outlet(t_py* x)
+    void* py_ext_outlet(t_py* x, long i)
+    int py_ext_value_changed(t_py* x)
 
     # Common handlers
 

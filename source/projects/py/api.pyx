@@ -25,7 +25,6 @@ Extension Classes:
 - PyExternal: wrapper for the `py` external
 - PyMxObject: same as PyExternal
 - Clock: wrapper for a clock object
-- TimeObject: wrapper for a timeobject
 - ITM: wrapper for an itm object
 - SysThread: wrapper for Max t_systhread objects (threading)
 - SysThreadMutex: wrapper for Max t_systhread_mutex objects (mutex locks)
@@ -56,8 +55,8 @@ Helper Functions:
 The module provides both low-level Cython access to the C API as well as higher-level
 Python wrappers for use in python scripts run by the `py` external.
 
-see: `py-js/source/projects/py/api.md` for further details
-     `py-js/examples/tests` and `py-js/patchers/tests/test_api` for examples of using
+see: `docs/api.md` for a guide
+     `examples/tests` and `patchers/tests/test_api` for examples of using
       the `api` module in python code and Max patchers respectively.
 """
 
@@ -65,6 +64,7 @@ see: `py-js/source/projects/py/api.md` for further details
 # imports
 
 import pathlib
+import re
 from math import isfinite, prod as product
 from collections import namedtuple
 from typing import Optional
@@ -107,6 +107,8 @@ cpdef enum:
 # run-time constants
 
 DEBUG = 0
+
+__version__: str = px.PY_MXO_VERSION.decode()
 
 # ----------------------------------------------------------------------------
 # python c-api imports
@@ -157,12 +159,20 @@ cdef px.t_py* caller_py_object() except NULL:
         name = (<object>frame_globals).get("__name__")
         if isinstance(name, str):
             obj = <mx.t_object*>mx.object_findregistered(mx.CLASS_BOX, str_to_sym(name))
-            if obj is not NULL and mx.object_classname(obj) == mx.gensym("py"):
+            if obj is not NULL and mx.object_classname(obj) in (mx.gensym("py"), mx.gensym("py_ext")):
                 return <px.t_py*>obj
     x = px.py_running_object()
     if x is NULL:
         raise RuntimeError("no py object is running this code: in a thread, use an Outlet saved earlier")
     return x
+
+
+cdef void* left_outlet(px.t_py* x) except NULL:
+    """The left outlet of a py object. A [py_ext] gets its outlets after __init__."""
+    cdef void* outlet = <void*>px.get_outlet(x)
+    if outlet is NULL:
+        raise RuntimeError("no outlets yet: use them after __init__")
+    return outlet
 
 
 cdef mx.t_symbol* bytes_to_sym(bytes string):
@@ -236,13 +246,68 @@ Rgba = namedtuple('Rgba', ['red', 'green', 'blue', 'alpha'])
 
 
 # ----------------------------------------------------------------------------
+# api.MaxRef
+
+cdef class MaxRef:
+    """Base of the wrappers of objects that Max can delete.
+
+    Once Max deletes the object, as when a user deletes its box, `exists()` is False
+    and the other methods raise RuntimeError. An undo makes a new object: get it again.
+    """
+
+    cdef mx.t_object* ptr     # read it with _get(), except to compare it
+    cdef px.py_objref* ref   # NULL if owned, or if Max cannot report its deletion
+
+    def __dealloc__(self):
+        if self.ref is not NULL:
+            px.py_objref_release(self.ref)
+
+    cdef void _borrow(self, mx.t_object* ptr):
+        """Refer to an object that Max owns, and learn when it is deleted."""
+        cdef px.py_objref* old = self.ref
+        self.ptr = ptr
+        self.ref = px.py_objref_new(ptr) if ptr is not NULL else NULL
+        if old is not NULL:
+            px.py_objref_release(old)
+
+    cdef bint _alive(self):
+        return self.ptr is not NULL and (
+            self.ref is NULL or px.py_objref_get(self.ref) is not NULL)
+
+    cdef mx.t_object* _get(self) except NULL:
+        """The Max object. Raises RuntimeError if it was deleted."""
+        if not self._alive():
+            raise RuntimeError(f"{type(self).__name__}: " + (
+                "has no Max object" if self.ptr is NULL else
+                "its Max object was deleted: get it again"))
+        return self.ptr
+
+    def exists(self) -> bool:
+        """Whether the Max object still exists."""
+        return self._alive()
+
+cdef MaxObject stored_object(object refs, mx.t_object* ptr):
+    """Wrap a pointer from a container, where refs are the wrappers that were stored.
+
+    The container can still hold a pointer to an object that Max deleted.
+    """
+    cdef MaxObject ref, dead = None
+    for ref in refs:
+        if ref.ptr == ptr:
+            if ref._alive():
+                return ref
+            dead = ref
+    if dead is not None:
+        dead._get() # raises
+    return MaxObject.from_ptr(ptr)
+
+# ----------------------------------------------------------------------------
 # api.MaxObject
 
-cdef class MaxObject:
+cdef class MaxObject(MaxRef):
     """An generic wrapper for a Max t_object
     """
 
-    cdef mx.t_object* ptr
     cdef bint ptr_owner
     cdef object _parent              # keeps the owner of a borrowed object alive
     cdef public str name             # registered name
@@ -271,7 +336,7 @@ cdef class MaxObject:
 
         # first try to get existing registered object
         if self.name: # name is required
-            self.ptr = self._object_ptr_from_existing(self._classname, self.name)
+            self._borrow(self._object_ptr_from_existing(self._classname, self.name))
             self.ptr_owner = False
             if self.ptr is not NULL:
                 return
@@ -327,7 +392,10 @@ cdef class MaxObject:
         """Create a MaxObject from an existing pointer."""
         # Call to __new__ bypasses __init__ constructor
         cdef MaxObject obj = MaxObject.__new__(MaxObject)
-        obj.ptr = ptr
+        if owner:
+            obj.ptr = ptr
+        else:
+            obj._borrow(ptr)
         obj.ptr_owner = owner
         return obj
 
@@ -355,36 +423,36 @@ cdef class MaxObject:
     @property
     def classname(self) -> str:
         """Get object's clsasname"""
-        cdef mx.t_symbol* _classname = mx.object_classname(<mx.t_object*>self.ptr)
+        cdef mx.t_symbol* _classname = mx.object_classname(<mx.t_object*>self._get())
         return sym_to_str(_classname)
 
     @property
     def patcher(self) -> Patcher:
         """Get parent patcher of max object"""
-        cdef Patcher p = Patcher.from_object(self.ptr)
+        cdef Patcher p = Patcher.from_object(self._get())
         return p
 
     @property
     def box(self) -> Box:
         """Get object's box if any"""
-        cdef Box b = Box.from_object_ptr(self.ptr)
+        cdef Box b = Box.from_object_ptr(self._get())
         return b
 
     @property
     def namespace(self) -> str:
         """Get the object's namespace"""
-        cdef mx.t_symbol* ns = mx.object_namespace(self.ptr)
+        cdef mx.t_symbol* ns = mx.object_namespace(self._get())
         return sym_to_str(ns)
 
     def is_instance(self, str classname) -> bool:
         """Checks if object is an instance of a classname"""
-        cdef long res = mx.object_classname_compare(<mx.t_object*>self.ptr, str_to_sym(classname))
+        cdef long res = mx.object_classname_compare(<mx.t_object*>self._get(), str_to_sym(classname))
         return <bint>res
 
     def set_value(self, *args):
         """Set value of object"""
         cdef Atom atom = Atom(*args)
-        cdef mx.t_max_err err = mx.object_setvalueof(<mx.t_object*>self.ptr, atom.size, atom.ptr)
+        cdef mx.t_max_err err = mx.object_setvalueof(<mx.t_object*>self._get(), atom.size, atom.ptr)
         if err:
             raise ValueError(f"could not set object value with {args}")
 
@@ -392,7 +460,7 @@ cdef class MaxObject:
         """Get value of object"""
         cdef mx.t_atom * argv = NULL
         cdef long argc = 0
-        cdef mx.t_max_err err = mx.object_getvalueof(<mx.t_object*>self.ptr, &argc, &argv)
+        cdef mx.t_max_err err = mx.object_getvalueof(<mx.t_object*>self._get(), &argc, &argv)
         if err:
             raise ValueError("could not get object value")
         # object_getvalueof allocates argv when passed NULL
@@ -416,14 +484,14 @@ cdef class MaxObject:
         if attr is NULL:
             raise ValueError(f"could not create an attribute: {type} {name}")
 
-        err = mx.object_addattr(<mx.t_object*>self.ptr, attr)
+        err = mx.object_addattr(<mx.t_object*>self._get(), attr)
         if err:
             raise AttributeError(f"could not add attribute {type} {name}")
         self.type_map[name] = type
 
     def remove_attribute(self, str name):
         """Delete attribute by name"""
-        cdef mx.t_max_err err = mx.object_deleteattr(<mx.t_object*>self.ptr, str_to_sym(name))
+        cdef mx.t_max_err err = mx.object_deleteattr(<mx.t_object*>self._get(), str_to_sym(name))
         if err:
             raise AttributeError(f"could not delete attr {name}")
         del self.type_map[name]
@@ -434,17 +502,17 @@ cdef class MaxObject:
             raise KeyError(f"attribute '{name}' is not found")
         attr_type = self.type_map[name]
         if attr_type == "symbol":
-            mx.object_attr_setsym(<mx.t_object*>self.ptr, str_to_sym(name), str_to_sym(value))
+            mx.object_attr_setsym(<mx.t_object*>self._get(), str_to_sym(name), str_to_sym(value))
         elif attr_type == "long":
-            mx.object_attr_setlong(<mx.t_object*>self.ptr, str_to_sym(name), <long>value)
+            mx.object_attr_setlong(<mx.t_object*>self._get(), str_to_sym(name), <long>value)
         elif attr_type == "float32":
-            mx.object_attr_setfloat(<mx.t_object*>self.ptr, str_to_sym(name), <float>value)
+            mx.object_attr_setfloat(<mx.t_object*>self._get(), str_to_sym(name), <float>value)
         elif attr_type == "float64":
-            mx.object_attr_setfloat(<mx.t_object*>self.ptr, str_to_sym(name), <double>value)
+            mx.object_attr_setfloat(<mx.t_object*>self._get(), str_to_sym(name), <double>value)
         elif attr_type == "object":
             if not isinstance(value, MaxObject):
                 raise TypeError("expected a MaxObject value")
-            mx.object_attr_setobj(<mx.t_object*>self.ptr, str_to_sym(name), <mx.t_object*>(<MaxObject>value).ptr)
+            mx.object_attr_setobj(<mx.t_object*>self._get(), str_to_sym(name), <mx.t_object*>(<MaxObject>value)._get())
         else:
             raise NotImplementedError(f"attr {attr_type} setting not currently implemented")
 
@@ -455,15 +523,15 @@ cdef class MaxObject:
             raise KeyError(f"attribute '{name}' is not found")
         attr_type = self.type_map[name]
         if attr_type == "symbol":
-            return sym_to_str(mx.object_attr_getsym(<mx.t_object*>self.ptr, str_to_sym(name)))
+            return sym_to_str(mx.object_attr_getsym(<mx.t_object*>self._get(), str_to_sym(name)))
         elif attr_type == "long":
-            return <long>mx.object_attr_getlong(<mx.t_object*>self.ptr, str_to_sym(name))
+            return <long>mx.object_attr_getlong(<mx.t_object*>self._get(), str_to_sym(name))
         elif attr_type == "float32":
-            return <float>mx.object_attr_getfloat(<mx.t_object*>self.ptr, str_to_sym(name))
+            return <float>mx.object_attr_getfloat(<mx.t_object*>self._get(), str_to_sym(name))
         elif attr_type == "float64":
-            return <double>mx.object_attr_getfloat(<mx.t_object*>self.ptr, str_to_sym(name))
+            return <double>mx.object_attr_getfloat(<mx.t_object*>self._get(), str_to_sym(name))
         elif attr_type == "object":
-            obj = mx.object_attr_getobj(<mx.t_object*>self.ptr, str_to_sym(name))
+            obj = mx.object_attr_getobj(<mx.t_object*>self._get(), str_to_sym(name))
             return MaxObject.from_ptr(obj)
         raise NotImplementedError(f"attr {attr_type} retrieval not currently implemented")
 
@@ -472,23 +540,27 @@ cdef class MaxObject:
     def register(self, str name, str namespace = "box") -> MaxObject:
         """Registers an object in a namespace."""
         cdef mx.t_object* registered_obj =  <mx.t_object*>mx.object_register(
-            str_to_sym(namespace), str_to_sym(name), self.ptr)
+            str_to_sym(namespace), str_to_sym(name), self._get())
         if registered_obj is NULL:
             raise ValueError(f"could not register object {namespace} {name}")
         return MaxObject.from_ptr(registered_obj)
 
     def unregister(self):
         """Removes a registered object from a namespace."""
-        cdef mx.t_max_err err = mx.object_unregister(self.ptr)
+        cdef mx.t_max_err err = mx.object_unregister(self._get())
         if err:
             raise ValueError("could not unregister object")
+        px.py_objref_forget(self.ptr) # Max reports no deletion of it from now on
+        if self.ref is not NULL:
+            px.py_objref_release(self.ref)
+            self.ref = NULL
 
     # def get_namespace_and_name(self) -> list[str]:
     def get_namespace_and_name(self) -> tuple[str, str]:
         """Determines the namespace and/or name of a registered object, given the object's pointer."""
         cdef mx.t_symbol* namespace = mx.gensym("")
         cdef mx.t_symbol* name = mx.gensym("")
-        cdef mx.t_max_err err = mx.object_findregisteredbyptr(&namespace, &name, self.ptr)
+        cdef mx.t_max_err err = mx.object_findregisteredbyptr(&namespace, &name, self._get())
         if err:
             raise ValueError("could not get object's namespace and name from ptr")
         # return [sym_to_str(namespace), sym_to_str(name)]
@@ -498,14 +570,14 @@ cdef class MaxObject:
 
     def method_exists(self, str name) -> bool:
         """checks if named method exists"""
-        if mx.getfn(<mx.t_object *>self.ptr, str_to_sym(name)):
+        if mx.getfn(<mx.t_object *>self._get(), str_to_sym(name)):
             return True
         return False
 
     def _method_noargs(self, str name):
         """object method call with no arguments"""
         cdef mx.t_max_err err = mx.object_method_typed(
-            <mx.t_object *>self.ptr, str_to_sym(name), 0, NULL, NULL)
+            <mx.t_object *>self._get(), str_to_sym(name), 0, NULL, NULL)
         if err:
             raise ValueError(f"no arg method '{name}' call failed")
 
@@ -513,90 +585,90 @@ cdef class MaxObject:
         """strongly typed object method call with arguments"""
         cdef Atom atom = Atom(*args)
         cdef mx.t_max_err err = mx.object_method_typed(
-            <mx.t_object *>self.ptr, str_to_sym(name), atom.size, atom.ptr, NULL)
+            <mx.t_object *>self._get(), str_to_sym(name), atom.size, atom.ptr, NULL)
         if err:
             raise ValueError(f"args method '{name}' call failed")
 
     def _method_parsestr(self, str name, str parsestr):
         """combines object_method_typed() + atom_setparse() to define method arguments."""
         cdef mx.t_max_err err = mx.object_method_parse(
-            <mx.t_object *>self.ptr, str_to_sym(name), parsestr.encode(), NULL)
+            <mx.t_object *>self._get(), str_to_sym(name), parsestr.encode(), NULL)
         if err:
             raise ValueError(f"parsestr method '{name}' call failed")
 
     def _method_float(self, str name, float number):
         """wrapper for object_method_typed() that passes a single float as an argument"""
         cdef mx.t_max_err err = mx.object_method_float(
-            <mx.t_object *>self.ptr, str_to_sym(name), number, NULL)
+            <mx.t_object *>self._get(), str_to_sym(name), number, NULL)
         if err:
             raise ValueError(f"float method '{name}' call failed")
 
     def _method_double(self, str name, double number):
         """wrapper for object_method_typed() that passes a single double as an argument"""
         cdef mx.t_max_err err = mx.object_method_double(
-            <mx.t_object *>self.ptr, str_to_sym(name), number, NULL)
+            <mx.t_object *>self._get(), str_to_sym(name), number, NULL)
         if err:
             raise ValueError(f"double method '{name}' call failed")
 
     def _method_long(self, str name, long number):
         """wrapper for object_method_typed() that passes a single long as an argument"""
         cdef mx.t_max_err err = mx.object_method_long(
-            <mx.t_object *>self.ptr, str_to_sym(name), number, NULL)
+            <mx.t_object *>self._get(), str_to_sym(name), number, NULL)
         if err:
             raise ValueError(f"long method '{name}' call failed")
 
     def _method_sym(self, str name, str symbol):
         """wrapper for object_method_typed() that passes a single t_symbol as an argument"""
         cdef mx.t_max_err err = mx.object_method_sym(
-            <mx.t_object *>self.ptr, str_to_sym(name), str_to_sym(symbol), NULL)
+            <mx.t_object *>self._get(), str_to_sym(name), str_to_sym(symbol), NULL)
         if err:
             raise ValueError(f"sym method '{name}' call failed")
 
     def _method_obj(self, str method_name, MaxObject obj):
         """wrapper for object_method_typed() that passes a single #t_object* as an argument."""
         cdef mx.t_max_err err = mx.object_method_obj(
-            <mx.t_object *>self.ptr, str_to_sym(method_name), obj.ptr, NULL)
+            <mx.t_object *>self._get(), str_to_sym(method_name), obj._get(), NULL)
         if err:
             raise ValueError(f"method '{method_name}' call failed")
 
     cdef mx.t_max_err object_method_char_array(self, str method_name, long ac, unsigned char *av, mx.t_atom *rv):
         """Convenience wrapper for object_method_typed() that passes an array of char values as an argument."""
-        cdef mx.t_max_err err = mx.object_method_char_array(<mx.t_object *>self.ptr, str_to_sym(method_name), ac, av, rv)
+        cdef mx.t_max_err err = mx.object_method_char_array(<mx.t_object *>self._get(), str_to_sym(method_name), ac, av, rv)
         if err:
             return error(f"method '{method_name}' call failed")
         return mx.MAX_ERR_NONE
 
     cdef mx.t_max_err object_method_long_array(self, str method_name, long ac, mx.t_atom_long *av, mx.t_atom *rv):
         """Convenience wrapper for object_method_typed() that passes an array of long integers values as an argument."""
-        cdef mx.t_max_err err = mx.object_method_long_array(<mx.t_object *>self.ptr, str_to_sym(method_name), ac, av, rv)
+        cdef mx.t_max_err err = mx.object_method_long_array(<mx.t_object *>self._get(), str_to_sym(method_name), ac, av, rv)
         if err:
             return error(f"method '{method_name}' call failed")
         return mx.MAX_ERR_NONE
 
     cdef mx.t_max_err object_method_float_array(self, str method_name, long ac, float *av, mx.t_atom *rv):
         """Convenience wrapper for object_method_typed() that passes an array of 32bit floats values as an argument."""
-        cdef mx.t_max_err err = mx.object_method_float_array(<mx.t_object *>self.ptr, str_to_sym(method_name), ac, av, rv)
+        cdef mx.t_max_err err = mx.object_method_float_array(<mx.t_object *>self._get(), str_to_sym(method_name), ac, av, rv)
         if err:
             return error(f"method '{method_name}' call failed")
         return mx.MAX_ERR_NONE
 
     cdef mx.t_max_err object_method_double_array(self, str method_name, long ac, double *av, mx.t_atom *rv):
         """Convenience wrapper for object_method_typed() that passes an array of 64bit float values as an argument."""
-        cdef mx.t_max_err err = mx.object_method_double_array(<mx.t_object *>self.ptr, str_to_sym(method_name), ac, av, rv)
+        cdef mx.t_max_err err = mx.object_method_double_array(<mx.t_object *>self._get(), str_to_sym(method_name), ac, av, rv)
         if err:
             return error(f"method '{method_name}' call failed")
         return mx.MAX_ERR_NONE
 
     cdef mx.t_max_err object_method_sym_array(self, str method_name, long ac, mx.t_symbol **av, mx.t_atom *rv):
         """Convenience wrapper for object_method_typed() that passes an array of symbol values as an argument."""
-        cdef mx.t_max_err err = mx.object_method_sym_array(<mx.t_object *>self.ptr, str_to_sym(method_name), ac, av, rv)
+        cdef mx.t_max_err err = mx.object_method_sym_array(<mx.t_object *>self._get(), str_to_sym(method_name), ac, av, rv)
         if err:
             return error(f"method '{method_name}' call failed")
         return mx.MAX_ERR_NONE
 
     cdef mx.t_max_err object_method_obj_array(self, str method_name, long ac, mx.t_object **av, mx.t_atom *rv):
         """Convenience wrapper for object_method_typed() that passes an array of #t_object* values as an argument."""
-        cdef mx.t_max_err err = mx.object_method_obj_array(<mx.t_object *>self.ptr, str_to_sym(method_name), ac, av, rv)
+        cdef mx.t_max_err err = mx.object_method_obj_array(<mx.t_object *>self._get(), str_to_sym(method_name), ac, av, rv)
         if err:
             return error(f"method '{method_name}' call failed")
         return mx.MAX_ERR_NONE
@@ -653,59 +725,59 @@ cdef class MaxObject:
     def get_attr_sym(self, str name) -> str:
         """Retrieves the value of an attribute, given its parent object and name."""
         cdef mx.t_symbol *attr_sym = <mx.t_symbol *>mx.object_attr_getsym(
-             <mx.t_object *>self.ptr, str_to_sym(name))
+             <mx.t_object *>self._get(), str_to_sym(name))
         return sym_to_str(attr_sym)
 
     def set_attr_sym(self, str name, str value):
         """Sets the value of an attribute, given its parent object and name."""
-        cdef mx.t_max_err err = mx.object_attr_setsym(<mx.t_object *>self.ptr,
+        cdef mx.t_max_err err = mx.object_attr_setsym(<mx.t_object *>self._get(),
             str_to_sym(name), str_to_sym(value))
         if err:
             return error(f"could not set attr '{name}' value '{value}'")
 
     def get_attr_long(self, str name) -> int:
         """Retrieves the value of an attribute, given its parent object and name."""
-        return mx.object_attr_getlong(<mx.t_object *>self.ptr, str_to_sym(name))
+        return mx.object_attr_getlong(<mx.t_object *>self._get(), str_to_sym(name))
 
     def set_attr_long(self, str name, int value):
         """Sets the value of an attribute, given its parent object and name."""
-        cdef mx.t_max_err err = mx.object_attr_setlong(<mx.t_object *>self.ptr,
+        cdef mx.t_max_err err = mx.object_attr_setlong(<mx.t_object *>self._get(),
             str_to_sym(name), value)
         if err:
             return error(f"could not set attr '{name}' value '{value}'")
 
     def get_attr_float(self, str name) -> float:
         """Retrieves the value of an attribute, given its parent object and name."""
-        return mx.object_attr_getfloat (<mx.t_object *>self.ptr, str_to_sym(name))
+        return mx.object_attr_getfloat (<mx.t_object *>self._get(), str_to_sym(name))
 
     def set_attr_float(self, str name, float value):
         """Sets the value of an attribute, given its parent object and name."""
-        cdef mx.t_max_err err = mx.object_attr_setfloat(<mx.t_object *>self.ptr,
+        cdef mx.t_max_err err = mx.object_attr_setfloat(<mx.t_object *>self._get(),
             str_to_sym(name), value)
         if err:
             return error(f"could not set attr '{name}' value '{value}'")
 
     def get_attr_char(self, str name) -> bool:
         """Retrieves the value of an attribute, given its parent and name"""
-        return mx.object_attr_getchar(<mx.t_object *>self.ptr, str_to_sym(name))
+        return mx.object_attr_getchar(<mx.t_object *>self._get(), str_to_sym(name))
 
     def set_attr_char(self, str name, bint value):
         """Sets the value of an attribute, given its parent object and name."""
-        cdef mx.t_max_err err = mx.object_attr_setchar(<mx.t_object *>self.ptr,
+        cdef mx.t_max_err err = mx.object_attr_setchar(<mx.t_object *>self._get(),
             str_to_sym(name), value)
         if err:
             return error(f"could not set attr '{name}' value '{value}'")
 
     def set_attr_from_str(self, str name, str value):
         """Set an attribute value with one or more atoms parsed from a C-string."""
-        cdef mx.t_max_err err = mx.object_attr_setparse(<mx.t_object *>self.ptr,
+        cdef mx.t_max_err err = mx.object_attr_setparse(<mx.t_object *>self._get(),
             str_to_sym(name), value.encode())
         if err:
             return error("could not set attr with one or more atoms parsed from a C-string.")
 
     def clone(self) -> MaxObject:
         """return clone of object"""
-        cdef mx.t_object *ptr = <mx.t_object *>mx.object_clone(<mx.t_object *>self.ptr)
+        cdef mx.t_object *ptr = <mx.t_object *>mx.object_clone(<mx.t_object *>self._get())
         if ptr is NULL:
             raise ValueError("could not clone object")
         return MaxObject.from_ptr(ptr, owner=True)
@@ -715,7 +787,7 @@ cdef class MaxObject:
     def attach(self, str name, str namespace = "box") -> MaxObject:
         """Attaches a client to a registered object."""
         cdef mx.t_object* registered_obj = <mx.t_object*>mx.object_attach(
-            str_to_sym(namespace), str_to_sym(name), <mx.t_object*>self.ptr)
+            str_to_sym(namespace), str_to_sym(name), <mx.t_object*>self._get())
         if registered_obj is NULL:
             raise ValueError(f"could not attach to {namespace} {name} object")
         return MaxObject.from_ptr(registered_obj)
@@ -723,14 +795,14 @@ cdef class MaxObject:
     def detach(self, str name, str namespace = "box"):
         """Detach a client from a registered object."""
         cdef mx.t_max_err err = mx.object_detach(
-            str_to_sym(namespace), str_to_sym(name), self.ptr)
+            str_to_sym(namespace), str_to_sym(name), self._get())
         if err:
             raise ValueError(f"could not detach from {namespace} {name} object")
 
     def subscribe(self, str name, str classname, str namespace = "box") -> MaxObject:
         """Subscribes a client to wait for an object to register."""
         cdef mx.t_object* registered_obj = <mx.t_object*>mx.object_subscribe(
-            str_to_sym(namespace), str_to_sym(name), str_to_sym(classname), self.ptr)
+            str_to_sym(namespace), str_to_sym(name), str_to_sym(classname), self._get())
         if (registered_obj is NULL):
             raise ValueError(
                 f"could not subscribe to {namespace} {classname} {name} object")
@@ -739,7 +811,7 @@ cdef class MaxObject:
     def unsubscribe(self, str name, str classname, str namespace = "box"):
         """Detach a client from a registered object."""
         cdef mx.t_max_err err = mx.object_unsubscribe(
-            str_to_sym(namespace), str_to_sym(name), str_to_sym(classname), self.ptr)
+            str_to_sym(namespace), str_to_sym(name), str_to_sym(classname), self._get())
         if err:
             raise ValueError(
                 f"could not unsubscribe from {namespace} {classname} {name} object")
@@ -747,7 +819,7 @@ cdef class MaxObject:
     def notify(self, str msg, object data = None):
         """Broadcast a message (with an optional argument) from a registered object to any attached client objects."""
         # data may be implemented in another iteration
-        cdef mx.t_max_err err = mx.object_notify(self.ptr, str_to_sym(msg), NULL)
+        cdef mx.t_max_err err = mx.object_notify(self._get(), str_to_sym(msg), NULL)
         if err:
             raise ValueError("could not notify object(s)")
 
@@ -2019,10 +2091,11 @@ cdef class Dictionary:
         cdef mx.t_max_err err
         if not obj.ptr_owner:
             return mx.dictionary_appendobject_flags(self.ptr, str_to_sym(key),
-                <mx.t_object*>obj.ptr, mx.OBJ_FLAG_REF)
-        err = mx.dictionary_appendobject(self.ptr, str_to_sym(key), <mx.t_object*>obj.ptr)
+                <mx.t_object*>obj._get(), mx.OBJ_FLAG_REF)
+        err = mx.dictionary_appendobject(self.ptr, str_to_sym(key), <mx.t_object*>obj._get())
         if not err:
             obj.ptr_owner = False # the dictionary now frees it
+            obj._borrow(obj.ptr)
         return err
 
     cdef mx.t_max_err appendobject(self, mx.t_symbol* key, mx.t_object* value):
@@ -2031,9 +2104,10 @@ cdef class Dictionary:
 
     def append_object_flags(self, str key, MaxObject obj, long flags):
         """Add an object to the dictionary with flags."""
-        cdef mx.t_max_err err = mx.dictionary_appendobject_flags(self.ptr, str_to_sym(key), <mx.t_object*>obj.ptr, flags)
+        cdef mx.t_max_err err = mx.dictionary_appendobject_flags(self.ptr, str_to_sym(key), <mx.t_object*>obj._get(), flags)
         if not err and not (flags & mx.OBJ_FLAG_REF):
             obj.ptr_owner = False # the dictionary now frees it
+            obj._borrow(obj.ptr)
         return err
 
     def append_binbuf(self, str key, Binbuf binbuf):
@@ -2558,6 +2632,13 @@ cdef class DatabaseResult:
         if self.ptr and self.ptr_owner:
             mx.object_free(self.ptr)
 
+    cdef mx.t_db_result* _get(self) except NULL:
+        if self._view is not None:
+            (<DatabaseView>self._view)._get()
+        if self.ptr is NULL:
+            raise RuntimeError("there is no database result")
+        return self.ptr
+
     def __repr__(self) -> str:
         return f"<DatabaseResult recs:'{self.numrecords}'>"
 
@@ -2570,7 +2651,7 @@ cdef class DatabaseResult:
 
     def nextrecord(self) -> list[str]:
         """Get the next record from the result."""
-        cdef char** record = mx.db_result_nextrecord(self.ptr)
+        cdef char** record = mx.db_result_nextrecord(self._get())
         if record is NULL:
             return None # no more records
         # a NULL field is an SQL NULL
@@ -2579,49 +2660,49 @@ cdef class DatabaseResult:
 
     def reset(self):
         """Reset the result."""
-        mx.db_result_reset(self.ptr)
+        mx.db_result_reset(self._get())
 
     def clear(self):
         """Clear the result."""
-        mx.db_result_clear(self.ptr)
+        mx.db_result_clear(self._get())
 
     def numrecords(self) -> int:
         """Get the number of records in the result."""
-        cdef int result = <int>mx.db_result_numrecords(self.ptr)
+        cdef int result = <int>mx.db_result_numrecords(self._get())
         return result
 
     def numfields(self) -> int:
         """Get the number of fields in the result."""
-        return <int>mx.db_result_numfields(self.ptr)
+        return <int>mx.db_result_numfields(self._get())
 
     def fieldname(self, long fieldindex) -> str:
         """Get the name of a field."""
-        cdef char* fieldname = mx.db_result_fieldname(self.ptr, fieldindex)
+        cdef char* fieldname = mx.db_result_fieldname(self._get(), fieldindex)
         return fieldname.decode()
 
     def string(self, long recordindex, long fieldindex) -> str:
         """Get the string value of a field."""
-        cdef char* fieldvalue = mx.db_result_string(self.ptr, recordindex, fieldindex)
+        cdef char* fieldvalue = mx.db_result_string(self._get(), recordindex, fieldindex)
         return fieldvalue.decode()
 
     def long(self, long recordindex, long fieldindex) -> int:
         """Get the long value of a field."""
-        cdef long fieldvalue = mx.db_result_long(self.ptr, recordindex, fieldindex)
+        cdef long fieldvalue = mx.db_result_long(self._get(), recordindex, fieldindex)
         return <int>fieldvalue
 
     def float(self, long recordindex, long fieldindex) -> float:
         """Get the float value of a field."""
-        cdef float fieldvalue = mx.db_result_float(self.ptr, recordindex, fieldindex)
+        cdef float fieldvalue = mx.db_result_float(self._get(), recordindex, fieldindex)
         return <float>fieldvalue
 
     def datetimeinseconds(self, long recordindex, long fieldindex) -> int:
         """Get the datetime in seconds of a field."""
-        cdef mx.t_ptr_uint fieldvalue = mx.db_result_datetimeinseconds(self.ptr, recordindex, fieldindex)
+        cdef mx.t_ptr_uint fieldvalue = mx.db_result_datetimeinseconds(self._get(), recordindex, fieldindex)
         return <int>fieldvalue
 
     def datatime_as_string(self, long recordindex, long fieldindex) -> str:
         """Get the datetime as a string of a field."""
-        cdef mx.t_ptr_uint fieldvalue = mx.db_result_datetimeinseconds(self.ptr, recordindex, fieldindex)
+        cdef mx.t_ptr_uint fieldvalue = mx.db_result_datetimeinseconds(self._get(), recordindex, fieldindex)
         cdef char* string = <char*>mx.sysmem_newptr(256 * sizeof(char))
         mx.db_util_datetostring(fieldvalue, string)
         cdef str result = string.decode()
@@ -2634,6 +2715,7 @@ cdef class DatabaseView:
     cdef bint ptr_owner
     cdef public str sql
     cdef Database db
+    cdef long session # of db, when the view was created
 
     def __cinit__(self):
         self.db = None
@@ -2646,11 +2728,23 @@ cdef class DatabaseView:
         self.ptr = NULL
         self.ptr_owner = True
         self.sql = sql
-        mx.db_view_create(db.ptr, sql.encode(), &self.ptr)
+        cdef mx.t_max_err err = mx.db_view_create(db._get(), sql.encode(), &self.ptr)
+        if err or self.ptr is NULL:
+            raise ValueError("could not create view")
+        self.session = db.session
 
     def __dealloc__(self):
-        if self.ptr is not NULL and self.db and self.db.ptr is not NULL and self.ptr_owner:
+        if self._alive() and self.ptr_owner:
             mx.db_view_remove(self.db.ptr, &self.ptr)
+
+    cdef bint _alive(self):
+        return (self.ptr is not NULL and self.db is not None
+            and self.db.ptr is not NULL and self.db.session == self.session)
+
+    cdef mx.t_db_view* _get(self) except NULL:
+        if not self._alive():
+            raise RuntimeError("the view was removed, or its database was closed")
+        return self.ptr
 
     def __repr__(self) -> str:
         return f"<DatabaseView '{self.db.name}'>"
@@ -2660,6 +2754,7 @@ cdef class DatabaseView:
         cdef DatabaseView view = DatabaseView.__new__(DatabaseView)
         view.ptr = ptr
         view.db = db
+        view.session = db.session
         view.sql = sql
         view.ptr_owner = ptr_owner
         return view
@@ -2667,7 +2762,7 @@ cdef class DatabaseView:
     def getresult(self) -> DatabaseResult:
         """Get the result of a view."""
         cdef mx.t_db_result* result = NULL
-        cdef mx.t_max_err err = mx.db_view_getresult(self.ptr, &result)
+        cdef mx.t_max_err err = mx.db_view_getresult(self._get(), &result)
         if err:
             raise ValueError("could not get result")
         # the view keeps this pointer: ext_database.h calls it the view's result
@@ -2678,7 +2773,7 @@ cdef class DatabaseView:
     def setquery(self, str sql):
         """Set the query of a view."""
         self.sql = sql
-        cdef mx.t_max_err err = mx.db_view_setquery(self.ptr, sql.encode())
+        cdef mx.t_max_err err = mx.db_view_setquery(self._get(), sql.encode())
         if err:
             raise ValueError("could not set query")
 
@@ -2686,6 +2781,7 @@ cdef class Database:
     """Wraps the t_database object."""
 
     cdef mx.t_database *ptr
+    cdef long session # the views of an earlier one are gone
     cdef public str name
     cdef public str path
 
@@ -2706,8 +2802,15 @@ cdef class Database:
     def __repr__(self) -> str:
         return f"<Database '{self.name}'>"
 
+    cdef mx.t_database* _get(self) except NULL:
+        if self.ptr is NULL:
+            raise RuntimeError(f"database '{self.name}' is not open")
+        return self.ptr
+
     def open(self):
         """Open the database."""
+        if self.ptr is NULL:
+            self.session += 1
         cdef mx.t_max_err err = mx.db_open(str_to_sym(self.name), self.path.encode(), &self.ptr)
         if err:
             raise IOError(f"could not open database '{self.name}'")
@@ -2718,52 +2821,38 @@ cdef class Database:
             mx.db_close(&self.ptr)
             self.ptr = NULL
 
-    def query_table_new(self, str tablename):
-        """Create a new table."""
-        mx.db_query_table_new(self.ptr, tablename.encode())
-
-    def query_table_addcolumn(self, str tablename, str columnname, str columntype, str flags):
-        """Add a column to a table."""
-        mx.db_query_table_addcolumn(
-            self.ptr,
-            tablename.encode(),
-            columnname.encode(),
-            columntype.encode(),
-            flags.encode()
-        )
-
     def transaction_start(self):
         """Start a transaction."""
-        mx.db_transaction_start(self.ptr)
+        mx.db_transaction_start(self._get())
 
     def transaction_end(self):
         """End a transaction."""
-        mx.db_transaction_end(self.ptr)
+        mx.db_transaction_end(self._get())
 
     def transaction_flush(self):
         """Flush a transaction."""
-        mx.db_transaction_flush(self.ptr)
+        mx.db_transaction_flush(self._get())
 
     def query_direct(self, str sql) -> DatabaseResult:
         """Execute a direct query."""
         cdef mx.t_db_result* dbresult = NULL
-        cdef mx.t_max_err err = mx.db_query_direct(self.ptr, &dbresult, sql.encode())
+        cdef mx.t_max_err err = mx.db_query_direct(self._get(), &dbresult, sql.encode())
         if err:
             raise ValueError("could not execute direct query")
         return DatabaseResult.from_ptr(dbresult, True)
 
     cdef mx.t_max_err query_getlastinsertid(self, long *idx):
         """Get the last insert ID."""
-        return mx.db_query_getlastinsertid(self.ptr, idx)
+        return mx.db_query_getlastinsertid(self._get(), idx)
 
     def query_table_new(self, str tablename) -> int:
         """Create a new table."""
-        return mx.db_query_table_new(self.ptr, tablename.encode())
+        return mx.db_query_table_new(self._get(), tablename.encode())
 
     def query_table_addcolumn(self, str tablename, str columnname, str columntype, str flags) -> int:
         """Add a column to a table."""
         return mx.db_query_table_addcolumn(
-            self.ptr,
+            self._get(),
             tablename.encode(),
             columnname.encode(),
             columntype.encode(),
@@ -2777,10 +2866,10 @@ cdef class Database:
 
     def view_remove(self, DatabaseView dbview):
         """Remove a view."""
-        if not dbview.ptr_owner or dbview.db:
-            mx.db_view_remove(self.ptr, &dbview.ptr)
-        else:
-            del dbview
+        if dbview.db is not self:
+            raise ValueError("the view is of another database")
+        dbview._get()
+        mx.db_view_remove(self.ptr, &dbview.ptr)
 
     # cdef t_max_err db_query(t_database *db, t_db_result **dbresult, const char *sql, ...)
     # cdef t_max_err db_query_silent(t_database *db, t_db_result **dbresult, const char *sql, ...)
@@ -2832,8 +2921,8 @@ cdef class List:
             raise IndexError("index out of range")
         obj = <mx.t_object*>mx.linklist_getindex(self.ptr, idx)
         if obj is NULL:
-            raise ValueError("value could not be retrieved from index {idx}")
-        return MaxObject.from_ptr(obj)
+            raise ValueError(f"value could not be retrieved from index {idx}")
+        return stored_object(self._refs, obj)
 
     def chuck(self):
         """Free a linklist, but don't free the items it contains.
@@ -2871,14 +2960,14 @@ cdef class List:
 
     def append(self, MaxObject obj):
         """Add an item to the end of the list."""
-        cdef mx.t_atom_long err = mx.linklist_append(self.ptr, obj.ptr)
+        cdef mx.t_atom_long err = mx.linklist_append(self.ptr, obj._get())
         if err == -1:
             raise ValueError("append object failed")
         self._refs.append(obj)
 
     def insert(self, long index, MaxObject obj):
         """Insert an object at a given index."""
-        cdef mx.t_atom_long err = mx.linklist_insertindex(self.ptr, obj.ptr, index)
+        cdef mx.t_atom_long err = mx.linklist_insertindex(self.ptr, obj._get(), index)
         if err == -1:
             raise ValueError("append object failed")
         self._refs.append(obj)
@@ -3078,7 +3167,7 @@ cdef class Binbuf:
             mx.gensym("nobox"), mx.gensym("clipboard"))
         self.add_text(text)
         mx.object_method(clipboard, mx.gensym("frombinbuf"), self.ptr)
-        mx.object_method(app.ptr, mx.gensym("newfromclipboard"))
+        mx.object_method(app._get(), mx.gensym("newfromclipboard"))
         mx.object_free(clipboard)
 
     def to_text(self) -> str:
@@ -3271,7 +3360,7 @@ cdef class Hashtab:
 
     def store(self, str key, MaxObject val):
         """Store an object in the hashtab."""
-        cdef mx.t_max_err err = mx.hashtab_store(self.ptr, str_to_sym(key), val.ptr)
+        cdef mx.t_max_err err = mx.hashtab_store(self.ptr, str_to_sym(key), val._get())
         if err:
             raise ValueError("could not store object in hashtab")
         self._refs[key] = val
@@ -3298,7 +3387,7 @@ cdef class Hashtab:
         location with sysmem_freeptr() and then replaces it. This version doesn't try to free
         the existing value at the collision location, but instead just over-writes it.
         """
-        cdef mx.t_max_err err = mx.hashtab_store_safe(self.ptr, str_to_sym(key), val.ptr)
+        cdef mx.t_max_err err = mx.hashtab_store_safe(self.ptr, str_to_sym(key), val._get())
         if err:
             raise ValueError("could not store_safe object in hashtab")
         self._refs[key] = val
@@ -3309,7 +3398,7 @@ cdef class Hashtab:
 
         The hashtab_store() method is the same as calling this method with the default (0) flags.
         """
-        cdef mx.t_max_err err = mx.hashtab_storeflags(self.ptr, str_to_sym(key), val.ptr, flags)
+        cdef mx.t_max_err err = mx.hashtab_storeflags(self.ptr, str_to_sym(key), val._get(), flags)
         if err:
             raise ValueError("could not store object in hashtab with flags")
         self._refs[key] = val
@@ -3323,7 +3412,7 @@ cdef class Hashtab:
         cdef mx.t_max_err err = mx.hashtab_lookup(self.ptr, str_to_sym(key), &val)
         if err:
             raise ValueError("could not lookup object in hashtab")
-        return MaxObject.from_ptr(val)
+        return stored_object(self._refs.values(), val)
 
     def lookup_long(self, str key) -> int:
         """Lookup a long in the hashtab."""
@@ -3350,7 +3439,7 @@ cdef class Hashtab:
         cdef mx.t_max_err err = mx.hashtab_lookupflags(self.ptr, str_to_sym(key), &val, &flags)
         if err:
             raise ValueError("could not lookup object with flags in hashtab")
-        return (MaxObject.from_ptr(val), flags)
+        return (stored_object(self._refs.values(), val), flags)
 
     cdef delete(self, str key):
         """Remove an item from a hashtab associated with the specified key and free it.
@@ -3649,55 +3738,51 @@ cdef class AtomArray:
 # ----------------------------------------------------------------------------
 # api.Patcher
 
-cdef class Patcher:
+cdef class Patcher(MaxRef):
     """A wrapper class for a Max patcher."""
 
-    cdef mx.t_object *ptr
-    cdef bint owner
-
-    def __cinit__(self):
-        self.ptr = NULL
-        self.owner = False
-
     def __repr__(self) -> str:
+        if not self._alive():
+            return "<Patcher (deleted)>"
         return f"<Patcher '{self.name}'>"
 
     @staticmethod
     cdef Patcher from_object(mx.t_object *x):
         """Create a reference to a patcher object from object."""
         cdef Patcher patcher = Patcher.__new__(Patcher)
-        cdef mx.t_max_err err = mx.object_obex_lookup(x, mx.gensym("#P"), &patcher.ptr)
+        cdef mx.t_object *ptr = NULL
+        cdef mx.t_max_err err = mx.object_obex_lookup(x, mx.gensym("#P"), &ptr)
         if err:
             raise TypeError("unable to obtain owning patcher for object")
-        if patcher.ptr is NULL:
+        if ptr is NULL:
             raise MemoryError
+        patcher._borrow(ptr)
         return patcher
 
     @staticmethod
-    cdef Patcher from_ptr(mx.t_object *x, bint owner=False):
+    cdef Patcher from_ptr(mx.t_object *x):
         """Create a reference to a patcher object from a pointer."""
         cdef Patcher patcher = Patcher.__new__(Patcher)
-        patcher.ptr = x
-        patcher.owner = owner
+        patcher._borrow(x)
         return patcher
 
     def is_patcher(self) -> bool:
         """determine if a t_object is a patcher"""
-        return bool(mx.jpatcher_is_patcher(self.ptr))
+        return bool(mx.jpatcher_is_patcher(self._get()))
 
     def get_sym_attr(self, name) -> str:
         """Get a symbol attribute."""
         cdef mx.t_symbol *attr_sym = <mx.t_symbol *>mx.object_attr_getsym(
-            self.ptr, str_to_sym(name))
+            self._get(), str_to_sym(name))
         return sym_to_str(attr_sym)
 
     def get_long_attr(self, name) -> int:
         """Get a long attribute."""
-        return mx.object_attr_getlong(self.ptr, str_to_sym(name))
+        return mx.object_attr_getlong(self._get(), str_to_sym(name))
 
     def get_char_attr(self, name) -> bool:
         """Get a char attribute."""
-        return mx.object_attr_getchar(self.ptr, str_to_sym(name))
+        return mx.object_attr_getchar(self._get(), str_to_sym(name))
 
     def registered_names(self, str namespace = "box") -> list[str]:
         """Returns all registered names in a 'box' or 'nobox' namespace."""
@@ -3723,7 +3808,7 @@ cdef class Patcher:
         cdef mx.t_atom *argv = NULL
         cdef long argc = 0
 
-        mx.object_attr_getvalueof(self.ptr, str_to_sym(name), &argc, &argv)
+        mx.object_attr_getvalueof(self._get(), str_to_sym(name), &argc, &argv)
         atom = Atom.from_ptr(argv, argc)
         result = atom.to_list()
         mx.sysmem_freeptr(argv)
@@ -3848,18 +3933,18 @@ cdef class Patcher:
     def get_named_box(self, str name) -> Box:
         """Get a named box in the patcher."""
         cdef mx.t_object * box_ptr = <mx.t_object *>mx.object_method(
-            self.ptr, mx.gensym("getnamedbox"), str_to_sym(name))
+            self._get(), mx.gensym("getnamedbox"), str_to_sym(name))
         return Box.from_ptr(box_ptr)
 
     cdef mx.t_object* get_namedbox(self, str name):
         """Get a named box in the patcher."""
         return <mx.t_object *>mx.object_method(
-            self.ptr, mx.gensym("getnamedbox"), str_to_sym(name))
+            self._get(), mx.gensym("getnamedbox"), str_to_sym(name))
 
     def get_object_in_named_box(self, str name) -> MaxObject:
         """Get the object in a named box in the patcher."""
         cdef mx.t_object * box_ptr = <mx.t_object *>mx.object_method(
-            self.ptr, mx.gensym("getnamedbox"), str_to_sym(name))
+            self._get(), mx.gensym("getnamedbox"), str_to_sym(name))
         if box_ptr is NULL:
             raise ValueError(f"no box named '{name}' in patcher")
         cdef mx.t_object * obj_ptr = <mx.t_object*>mx.jbox_get_object(box_ptr)
@@ -3869,7 +3954,7 @@ cdef class Patcher:
         """Get object contained in the named box in the patcher. (custom)"""
         # find obj by script name
         cdef mx.t_object * box = <mx.t_object *>mx.object_method(
-            self.ptr, mx.gensym("getnamedbox"), str_to_sym(name))
+            self._get(), mx.gensym("getnamedbox"), str_to_sym(name))
         if box is NULL:
             return NULL
         # now you have a handle for the box, get the contained object
@@ -3882,7 +3967,7 @@ cdef class Patcher:
         cdef bytes encoded = text.encode()
         # text is not a format string: it can contain user-supplied '%'
         return <mx.t_object *>mx.newobject_sprintf(
-            <mx.t_object *>self.ptr, "%s", <char*>encoded)
+            <mx.t_object *>self._get(), "%s", <char*>encoded)
 
     def add_box(self, maxclass: str, x: float, y: float) -> Box:
         """Create a new box in the patcher."""
@@ -3909,7 +3994,7 @@ cdef class Patcher:
         It can be used for UI objects or text objects so this is the simplest way to
         create objects from C.
         """
-        return mx.newobject_fromboxtext(self.ptr, text.encode())
+        return mx.newobject_fromboxtext(self._get(), text.encode())
 
     def add_tbox(self, str text) -> Box:
         """Create an object from the passed in text."""
@@ -3932,7 +4017,7 @@ cdef class Patcher:
         >>> box = p.add_object_from_dict(d)
 
         """
-        cdef mx.t_object *obj = mx.newobject_fromdictionary(self.ptr, d.ptr)
+        cdef mx.t_object *obj = mx.newobject_fromdictionary(self._get(), d.ptr)
         if obj is NULL:
             raise ValueError("could not create a newobject from a dictionary in the patcher")
         return Box.from_ptr(obj)
@@ -3940,7 +4025,7 @@ cdef class Patcher:
     def _method_noargs(self, str name):
         """Call an object method with no arguments."""
         cdef mx.t_max_err err = mx.object_method_typed(
-            <mx.t_object *>self.ptr, str_to_sym(name), 0, NULL, NULL)
+            <mx.t_object *>self._get(), str_to_sym(name), 0, NULL, NULL)
         if err == mx.MAX_ERR_NONE:
             return
         return error(f"method '{name}' call failed")
@@ -3949,7 +4034,7 @@ cdef class Patcher:
         """Call a strongly typed object method with arguments."""
         cdef Atom atom = Atom(*args)
         cdef mx.t_max_err err = mx.object_method_typed(
-            <mx.t_object *>self.ptr, str_to_sym(name), atom.size, atom.ptr, NULL)
+            <mx.t_object *>self._get(), str_to_sym(name), atom.size, atom.ptr, NULL)
         if err == mx.MAX_ERR_NONE:
             return
         return error(f"method '{name}' call failed")
@@ -3960,7 +4045,7 @@ cdef class Patcher:
         Combines object_method_typed() + atom_setparse() to define method arguments.
         """
         cdef mx.t_max_err err = mx.object_method_parse(
-            <mx.t_object *>self.ptr, str_to_sym(name), parsestr.encode(), NULL)
+            <mx.t_object *>self._get(), str_to_sym(name), parsestr.encode(), NULL)
         if err == mx.MAX_ERR_NONE:
             return
         return error(f"method '{name}' call failed")
@@ -3971,7 +4056,7 @@ cdef class Patcher:
         A wrapper for object_method_typed() that passes a single float as an argument.
         """
         cdef mx.t_max_err err = mx.object_method_float(
-            <mx.t_object *>self.ptr, str_to_sym(name), number, NULL)
+            <mx.t_object *>self._get(), str_to_sym(name), number, NULL)
         if err == mx.MAX_ERR_NONE:
             return
         return error(f"method '{name}' call failed")
@@ -3982,7 +4067,7 @@ cdef class Patcher:
         A wrapper for object_method_typed() that passes a single double as an argument.
         """
         cdef mx.t_max_err err = mx.object_method_double(
-            <mx.t_object *>self.ptr, str_to_sym(name), number, NULL)
+            <mx.t_object *>self._get(), str_to_sym(name), number, NULL)
         if err == mx.MAX_ERR_NONE:
             return
         return error(f"method '{name}' call failed")
@@ -3993,7 +4078,7 @@ cdef class Patcher:
         A wrapper for object_method_typed() that passes a single long as an argument.
         """
         cdef mx.t_max_err err = mx.object_method_long(
-            <mx.t_object *>self.ptr, str_to_sym(name), number, NULL)
+            <mx.t_object *>self._get(), str_to_sym(name), number, NULL)
         if err == mx.MAX_ERR_NONE:
             return
         return error(f"method '{name}' call failed")
@@ -4004,7 +4089,7 @@ cdef class Patcher:
         A wrapper for object_method_typed() that passes a single symbol as an argument.
         """
         cdef mx.t_max_err err = mx.object_method_sym(
-            <mx.t_object *>self.ptr, str_to_sym(name), str_to_sym(symbol), NULL)
+            <mx.t_object *>self._get(), str_to_sym(name), str_to_sym(symbol), NULL)
         if err == mx.MAX_ERR_NONE:
             return
         return error(f"method '{name}' call failed")
@@ -4197,34 +4282,34 @@ cdef class Patcher:
 
     def get_count(self) -> int:
         """Determine the number of boxes in a patcher."""
-        return mx.jpatcher_get_count(self.ptr)
+        return mx.jpatcher_get_count(self._get())
 
     def get_presentation(self) -> bool:
         """Determine whether a patcher is currently in presentation mode."""
-        return mx.jpatcher_get_presentation(self.ptr)
+        return mx.jpatcher_get_presentation(self._get())
 
     cdef mx.t_object* get_first_box(self):
         """Get the first box in a patcher."""
-        return mx.jpatcher_get_firstobject(self.ptr)
+        return mx.jpatcher_get_firstobject(self._get())
 
     cdef mx.t_object* get_last_box(self):
         """Get the last box in a patcher."""
-        return mx.jpatcher_get_lastobject(self.ptr)
+        return mx.jpatcher_get_lastobject(self._get())
 
     cdef mx.t_object* get_first_line(self):
         """Get the first line (patch-cord) in a patcher."""
-        return mx.jpatcher_get_firstline(self.ptr)
+        return mx.jpatcher_get_firstline(self._get())
 
     def get_firstline(self):
         """Get the first patchline (patch-cord) in a patcher."""
-        cdef mx.t_object* line = mx.jpatcher_get_firstline(self.ptr)
+        cdef mx.t_object* line = mx.jpatcher_get_firstline(self._get())
         if line is NULL:
             return None
         return Patchline.from_ptr(line)
 
     cdef mx.t_object* get_first_view(self):
         """Get the first view (jpatcherview) for a given patcher."""
-        return mx.jpatcher_get_firstview(self.ptr)
+        return mx.jpatcher_get_firstview(self._get())
 
     # def get_view(self) -> MaxObject:
     #     """Get the first view (jpatcherview) for a given patcher."""
@@ -4233,27 +4318,27 @@ cdef class Patcher:
 
     def get_title(self) -> str:
         """Retrieve a patcher's title."""
-        cdef mx.t_symbol* title = mx.jpatcher_get_title(self.ptr)
+        cdef mx.t_symbol* title = mx.jpatcher_get_title(self._get())
         return sym_to_str(title)
 
     def get_name(self) -> str:
         """Retrieve a patcher's name."""
-        cdef mx.t_symbol* name = mx.jpatcher_get_name(self.ptr)
+        cdef mx.t_symbol* name = mx.jpatcher_get_name(self._get())
         return sym_to_str(name)
 
     def get_filepath(self) -> str:
         """get the patchers filepath"""
-        cdef mx.t_symbol* fpath = mx.jpatcher_get_filepath(self.ptr)
+        cdef mx.t_symbol* fpath = mx.jpatcher_get_filepath(self._get())
         return sym_to_str(fpath)
 
     def get_filename(self) -> str:
         """Retrieve a patcher's file name."""
-        cdef mx.t_symbol* fname = mx.jpatcher_get_filename(self.ptr)
+        cdef mx.t_symbol* fname = mx.jpatcher_get_filename(self._get())
         return sym_to_str(fname)
 
     cdef char get_dirty(self):
         """Determine whether a patcher's dirty bit has been set."""
-        return mx.jpatcher_get_dirty(self.ptr)
+        return mx.jpatcher_get_dirty(self._get())
 
     # cdef mx.t_max_err set_dirty(self, char c):
     #     """Set a patcher's dirty bit."""
@@ -4261,12 +4346,12 @@ cdef class Patcher:
 
     def get_bglocked(self) -> bool:
         """Determine whether a patcher's background layer is locked."""
-        return mx.jpatcher_get_bglocked(self.ptr)
+        return mx.jpatcher_get_bglocked(self._get())
 
     def get_bgcolor(self) -> Rgba:
         """Retrieve a patcher's unlocked background color."""
         cdef mx.t_jrgba c
-        cdef mx.t_max_err err = mx.jpatcher_get_bgcolor(self.ptr, &c)
+        cdef mx.t_max_err err = mx.jpatcher_get_bgcolor(self._get(), &c)
         if err == mx.MAX_ERR_NONE:
             return Rgba(c.red, c.green, c.blue, c.alpha)
         return error("could not get patcher bgcolor")
@@ -4274,7 +4359,7 @@ cdef class Patcher:
     def set_bgcolor(self, c: Rgba):
         """Set a patcher's unlocked background color."""
         cdef mx.t_jrgba rgba = c
-        cdef mx.t_max_err err = mx.jpatcher_set_bgcolor(self.ptr, &rgba)
+        cdef mx.t_max_err err = mx.jpatcher_set_bgcolor(self._get(), &rgba)
         if err:
             return error("could not set patcher bgcolor")
 
@@ -4283,7 +4368,7 @@ cdef class Patcher:
         cdef double grid_size_x
         cdef double grid_size_y
         cdef mx.t_max_err err = mx.jpatcher_get_gridsize(
-            self.ptr, &grid_size_x, &grid_size_y)
+            self._get(), &grid_size_x, &grid_size_y)
         if err == mx.MAX_ERR_NONE:
             return (grid_size_x, grid_size_y)
         return error("could not get patcher gridsize")
@@ -4291,14 +4376,14 @@ cdef class Patcher:
     def set_gridsize(self, grid_size_x: float, grid_size_y: float):
         """Set a patcher's grid size."""
         cdef mx.t_max_err err = mx.jpatcher_set_gridsize(
-            self.ptr, grid_size_x, grid_size_y)
+            self._get(), grid_size_x, grid_size_y)
         if err:
             return error("could not set patcher gridsize")
 
     def get_rect(self) -> Rect:
         """Query a patcher to determine its location and size."""
         cdef mx.t_rect r
-        cdef mx.t_max_err err = mx.jpatcher_get_rect(self.ptr, &r)
+        cdef mx.t_max_err err = mx.jpatcher_get_rect(self._get(), &r)
         if err == mx.MAX_ERR_NONE:
             return Rect(r.x, r.y, r.width, r.height)
         return error("could not get patcher rect")
@@ -4306,17 +4391,17 @@ cdef class Patcher:
     def set_rect(self, r: Rect):
         """Set a patcher's location and size."""
         cdef mx.t_rect rect = r
-        cdef mx.t_max_err err = mx.jpatcher_set_rect(self.ptr, &rect)
+        cdef mx.t_max_err err = mx.jpatcher_set_rect(self._get(), &rect)
         if err:
             return error("could not set patcher rect")
 
     cdef void deleteobj(self, mx.t_jbox *b):
         """Delete an object that is in a patcher."""
-        mx.jpatcher_deleteobj(self.ptr, b)
+        mx.jpatcher_deleteobj(self._get(), b)
 
     def get_fileversion(self) -> int:
         """Return the file version of the patcher."""
-        return mx.jpatcher_get_fileversion(self.ptr)
+        return mx.jpatcher_get_fileversion(self._get())
 
     def get_currentfileversion(self) -> int:
         """Return the file version for any new patchers, e.g. the current version created by Max."""
@@ -4324,59 +4409,57 @@ cdef class Patcher:
 
     cdef mx.t_object* get_parentpatcher(self):
         """Given a patcher, return its parent patcher."""
-        return mx.jpatcher_get_parentpatcher(self.ptr)
+        return mx.jpatcher_get_parentpatcher(self._get())
 
     cdef mx.t_object* get_toppatcher(self):
         """Given a patcher, return the top-level patcher for the tree in which it exists."""
-        return mx.jpatcher_get_toppatcher(self.ptr)
+        return mx.jpatcher_get_toppatcher(self._get())
 
     cdef mx.t_object* get_hubholder(self):
         """Given a patcher, return the patcher that will be responsible for holding the parameter hub."""
-        return mx.jpatcher_get_hubholder(self.ptr)
+        return mx.jpatcher_get_hubholder(self._get())
 
     cdef mx.t_symbol *uniqueboxname(self, mx.t_symbol *classname):
         """Generate a unique name for a box in patcher."""
-        return mx.jpatcher_uniqueboxname(self.ptr, classname)
+        return mx.jpatcher_uniqueboxname(self._get(), classname)
 
 # ----------------------------------------------------------------------------
 # api.Box
 
-cdef class Box:
+cdef class Box(MaxRef):
     """Wraps a Max t_jbox user-interface object."""
 
-    cdef mx.t_object *ptr              # typedef t_object t_box
     cdef mx.t_object *patcherview
-    cdef bint ptr_owner
 
     def __cinit__(self):
-        self.ptr = NULL
         self.patcherview = NULL
-        self.ptr_owner = False
 
     def __repr__(self) -> str:
+        if not self._alive():
+            return "<Box (deleted)>"
         return f"<Box '{self.classname}'>"
 
     @staticmethod
     cdef Box from_object_ptr(mx.t_object *x):
         """Create a box object from a t_object pointer."""
         cdef mx.t_max_err err
+        cdef mx.t_object *ptr = NULL
         cdef Box box = Box.__new__(Box)
-        box.ptr_owner = True
-        err = mx.object_obex_lookup(x, mx.gensym("#B"), &box.ptr)
+        err = mx.object_obex_lookup(x, mx.gensym("#B"), &ptr)
         if err:
             raise ValueError("could not create a box object from an object pointer")
-        if box.ptr is NULL:
+        if ptr is NULL:
             raise MemoryError
+        box._borrow(ptr)
         return box
 
     @staticmethod
     cdef Box from_ptr(mx.t_object *ptr):
         """Create a box object from a box pointer."""
         cdef Box box = Box.__new__(Box)
-        box.ptr = ptr
-        box.ptr_owner = False
-        if box.ptr is NULL:
+        if ptr is NULL:
             raise MemoryError
+        box._borrow(ptr)
         return box
 
     @property
@@ -4412,7 +4495,7 @@ cdef class Box:
     def get_rect_for_view(self) -> Rect:
         """Find the rect for a box in a given patcherview."""
         cdef mx.t_rect pr
-        cdef mx.t_max_err err = mx.jbox_get_rect_for_view(self.ptr, self.patcherview, &pr)
+        cdef mx.t_max_err err = mx.jbox_get_rect_for_view(self._get(), self.patcherview, &pr)
         if err:
             raise TypeError("could not get rect from patcherview's box")
         return Rect(pr.x, pr.y, pr.width, pr.height)
@@ -4420,14 +4503,14 @@ cdef class Box:
     def set_rect_for_view(self, rect: Rect):
         """Change the rect for a box in a given patcherview."""
         cdef mx.t_rect pr = rect
-        cdef mx.t_max_err err = mx.jbox_set_rect_for_view(self.ptr, self.patcherview, &pr)
+        cdef mx.t_max_err err = mx.jbox_set_rect_for_view(self._get(), self.patcherview, &pr)
         if err:
             raise TypeError("could not set rect for box in patcherview")
 
     def get_rect_for_sym(self, which: str) -> Rect:
         """Find the rect for a box with a given attribute name."""
         cdef mx.t_rect pr
-        cdef mx.t_max_err err = mx.jbox_get_rect_for_sym(self.ptr, str_to_sym(which), &pr)
+        cdef mx.t_max_err err = mx.jbox_get_rect_for_sym(self._get(), str_to_sym(which), &pr)
         if err:
             raise TypeError("could not get rect for box given attribute name")
         return Rect(pr.x, pr.y, pr.width, pr.height)
@@ -4435,21 +4518,21 @@ cdef class Box:
     def set_rect_for_sym(self, which: str, rect: Rect):
         """Change the rect for a box with a given attribute name."""
         cdef mx.t_rect pr  = rect
-        cdef mx.t_max_err err = mx.jbox_set_rect_for_sym(self.ptr, str_to_sym(which), &pr)
+        cdef mx.t_max_err err = mx.jbox_set_rect_for_sym(self._get(), str_to_sym(which), &pr)
         if err:
             raise TypeError("could not set rect for box with given attribute name")
 
     def set_rect(self, rect: Rect):
         """Set both the presentation rect and the patching rect."""
         cdef mx.t_rect pr  = rect
-        cdef mx.t_max_err err = mx.jbox_set_rect(self.ptr, &pr)
+        cdef mx.t_max_err err = mx.jbox_set_rect(self._get(), &pr)
         if err:
             raise TypeError("could not set rect for box")
 
     def get_patching_rect(self) -> Rect:
         """Retrieve the patching rect of a box."""
         cdef mx.t_rect pr
-        cdef mx.t_max_err err = mx.jbox_get_patching_rect(self.ptr, &pr)
+        cdef mx.t_max_err err = mx.jbox_get_patching_rect(self._get(), &pr)
         if err:
             raise TypeError("could not get patching rect for box")
         return Rect(pr.x, pr.y, pr.width, pr.height)
@@ -4457,14 +4540,14 @@ cdef class Box:
     def set_patching_rect(self, rect: Rect):
         """Change the patching rect of a box."""
         cdef mx.t_rect pr  = rect
-        cdef mx.t_max_err err = mx.jbox_set_patching_rect(self.ptr, &pr)
+        cdef mx.t_max_err err = mx.jbox_set_patching_rect(self._get(), &pr)
         if err:
             raise TypeError("could not set patching rect for box")
 
     def get_presentation_rect(self) -> Rect:
         """Retrieve the presentation rect of a box."""
         cdef mx.t_rect pr
-        cdef mx.t_max_err err = mx.jbox_get_presentation_rect(self.ptr, &pr)
+        cdef mx.t_max_err err = mx.jbox_get_presentation_rect(self._get(), &pr)
         if err:
             raise TypeError("could not get presentation rect for box")
         return Rect(pr.x, pr.y, pr.width, pr.height)
@@ -4472,21 +4555,21 @@ cdef class Box:
     def set_presentation_rect(self, rect: Rect):
         """Change the presentation rect of a box."""
         cdef mx.t_rect pr  = rect
-        cdef mx.t_max_err err = mx.jbox_set_presentation_rect(self.ptr, &pr)
+        cdef mx.t_max_err err = mx.jbox_set_presentation_rect(self._get(), &pr)
         if err:
             raise TypeError("could not set presentation rect for box")
 
     def set_position(self, x: float, y: float):
         """Set the position of a box for both presentation and patching views."""
         cdef mx.t_pt pos  = (x, y)
-        cdef mx.t_max_err err = mx.jbox_set_position(self.ptr, &pos)
+        cdef mx.t_max_err err = mx.jbox_set_position(self._get(), &pos)
         if err:
             raise TypeError("could not set the position of a box for both views")
 
     def get_patching_position(self) -> tuple[float, float]:
         """Fetch the position of a box for the patching view."""
         cdef mx.t_pt pos
-        cdef mx.t_max_err err = mx.jbox_get_patching_position(self.ptr, &pos)
+        cdef mx.t_max_err err = mx.jbox_get_patching_position(self._get(), &pos)
         if err:
             raise TypeError("could not get patching position for box")
         return (pos.x, pos.y)
@@ -4494,21 +4577,21 @@ cdef class Box:
     def set_presentation_position(self, x: float, y: float):
         """Set the position of a box for the presentation view."""
         cdef mx.t_pt pos  = (x, y)
-        cdef mx.t_max_err err = mx.jbox_set_presentation_position(self.ptr, &pos)
+        cdef mx.t_max_err err = mx.jbox_set_presentation_position(self._get(), &pos)
         if err:
             raise TypeError("could not set the position of a box for presentation view")
 
     def set_size(self, width: float, height: float):
         """Set the size of a box for both the presentation and patching views."""
         cdef mx.t_size size  = (width, height)
-        cdef mx.t_max_err err = mx.jbox_set_size(self.ptr, &size)
+        cdef mx.t_max_err err = mx.jbox_set_size(self._get(), &size)
         if err:
             raise TypeError("could not set the size of a box for both views")
 
     def get_patching_size(self) -> tuple[float, float]:
         """Fetch the size of a box for the patching view."""
         cdef mx.t_size size
-        cdef mx.t_max_err err = mx.jbox_get_patching_size(self.ptr, &size)
+        cdef mx.t_max_err err = mx.jbox_get_patching_size(self._get(), &size)
         if err:
             raise TypeError("could not get patching size for box")
         return (size.width, size.height)
@@ -4516,14 +4599,14 @@ cdef class Box:
     def set_patching_size(self, width: float, height: float):
         """Set the size of a box for the patching view."""
         cdef mx.t_size size  = (width, height)
-        cdef mx.t_max_err err = mx.jbox_set_patching_size(self.ptr, &size)
+        cdef mx.t_max_err err = mx.jbox_set_patching_size(self._get(), &size)
         if err:
             raise TypeError("could not set the size of a box for the patching view.")
 
     def get_presentation_size(self) -> tuple[float, float]:
         """Fetch the size of a box for the presentation view."""
         cdef mx.t_size size
-        cdef mx.t_max_err err = mx.jbox_get_presentation_size(self.ptr, &size)
+        cdef mx.t_max_err err = mx.jbox_get_presentation_size(self._get(), &size)
         if err:
             raise TypeError("could not get presentation size for box")
         return (size.width, size.height)
@@ -4531,76 +4614,76 @@ cdef class Box:
     def set_presentation_size(self, width: float, height: float):
         """Set the size of a box for the presentation view."""
         cdef mx.t_size size  = (width, height)
-        cdef mx.t_max_err err = mx.jbox_set_presentation_size(self.ptr, &size)
+        cdef mx.t_max_err err = mx.jbox_set_presentation_size(self._get(), &size)
         if err:
             raise TypeError("could not set the size of a box for the presentation view.")
 
     def get_maxclass(self) -> str:
         """Retrieve the name of the class of the box's object."""
-        cdef mx.t_symbol* name = mx.jbox_get_maxclass(self.ptr)
+        cdef mx.t_symbol* name = mx.jbox_get_maxclass(self._get())
         return sym_to_str(name)
 
     def get_object(self) -> MaxObject:
         """Retrieve the box's object."""
-        cdef mx.t_object* obj = mx.jbox_get_object(self.ptr)
+        cdef mx.t_object* obj = mx.jbox_get_object(self._get())
         return MaxObject.from_ptr(<mx.t_object*>obj)
 
     def get_patcher(self) -> Patcher:
         """Retrieve a box's patcher."""
-        cdef mx.t_object* patcher = mx.jbox_get_patcher(self.ptr)
+        cdef mx.t_object* patcher = mx.jbox_get_patcher(self._get())
         if patcher is not NULL:
             return Patcher.from_ptr(<mx.t_object*>patcher)
         raise TypeError("box does not have an associated patcher")
 
     def get_nextobject(self) -> Box:
         """The next box in the patcher's (linked) list of boxes."""
-        cdef mx.t_object* next_box = mx.jbox_get_nextobject(self.ptr)
+        cdef mx.t_object* next_box = mx.jbox_get_nextobject(self._get())
         if next_box is NULL:
             return None # end of the list of boxes
         return Box.from_ptr(next_box)
 
     def get_prevobject(self) -> Box:
         """The prior box in the patcher's (linked) list of boxes."""
-        cdef mx.t_object* next_box = mx.jbox_get_prevobject(self.ptr)
+        cdef mx.t_object* next_box = mx.jbox_get_prevobject(self._get())
         if next_box is NULL:
             return None # start of the list of boxes
         return Box.from_ptr(next_box)
 
     def is_hidden(self) -> bool:
         """Return true if box is hidden"""
-        return bool(mx.jbox_get_hidden(self.ptr))
+        return bool(mx.jbox_get_hidden(self._get()))
 
     def set_hidden(self, on: bool):
         """Set a box hidden attribute"""
-        cdef mx.t_max_err err = mx.jbox_set_hidden(self.ptr, on)
+        cdef mx.t_max_err err = mx.jbox_set_hidden(self._get(), on)
         if err:
             raise TypeError("could not set box's hidden attribute")
 
     def get_fontname(self) -> str:
         """Retrieve a box's 'fontname' attribute."""
-        cdef mx.t_symbol* name = mx.jbox_get_fontname(self.ptr)
+        cdef mx.t_symbol* name = mx.jbox_get_fontname(self._get())
         return sym_to_str(name)
 
     def set_fontname(self, name: str):
         """Set a box's 'fontname' attribute."""
-        cdef mx.t_max_err err = mx.jbox_set_fontname(self.ptr, str_to_sym(name))
+        cdef mx.t_max_err err = mx.jbox_set_fontname(self._get(), str_to_sym(name))
         if err:
             raise TypeError("could not set box's fontname attribute")
 
     def get_fontsize(self) -> float:
         """Retrieve a box's 'fontsize' attribute."""
-        return mx.jbox_get_fontsize(self.ptr)
+        return mx.jbox_get_fontsize(self._get())
 
     def set_fontsize(self, size: float):
         """Set a box's 'fontsize' attribute."""
-        cdef mx.t_max_err err = mx.jbox_set_fontsize(self.ptr, size)
+        cdef mx.t_max_err err = mx.jbox_set_fontsize(self._get(), size)
         if err:
             raise TypeError("could not set box's fontsize attribute")
 
     def get_color(self) -> Rgba:
         """Retrieve a box's 'color' attribute."""
         cdef mx.t_jrgba c
-        cdef mx.t_max_err err = mx.jbox_get_color(self.ptr, &c)
+        cdef mx.t_max_err err = mx.jbox_get_color(self._get(), &c)
         if err == mx.MAX_ERR_NONE:
             return Rgba(c.red, c.green, c.blue, c.alpha)
         raise TypeError("could not get box's color")
@@ -4608,62 +4691,54 @@ cdef class Box:
     def set_color(self, color: Rgba):
         """Set a box's 'color' attribute."""
         cdef mx.t_jrgba c = color
-        cdef mx.t_max_err err = mx.jbox_set_color(self.ptr, &c)
+        cdef mx.t_max_err err = mx.jbox_set_color(self._get(), &c)
         if err:
             raise TypeError("could not set box's color")
 
     def get_varname(self) -> str:
         """Retrieve a box's scripting name."""
-        cdef mx.t_symbol* varname = mx.jbox_get_varname(self.ptr)
+        cdef mx.t_symbol* varname = mx.jbox_get_varname(self._get())
         return sym_to_str(varname)
 
     def set_varname(self, varname: str):
         """set a box's scripting name."""
-        cdef mx.t_max_err err = mx.jbox_set_varname(self.ptr, str_to_sym(varname))
+        cdef mx.t_max_err err = mx.jbox_set_varname(self._get(), str_to_sym(varname))
         if err:
             raise TypeError("could not set box's scripting name")
 
     def get_id(self) -> str:
         """Retrieve a box's unique id."""
-        cdef mx.t_symbol* _id = mx.jbox_get_id(self.ptr)
+        cdef mx.t_symbol* _id = mx.jbox_get_id(self._get())
         return sym_to_str(_id)
 
 
 # ----------------------------------------------------------------------------
 # api.Patchline
 
-cdef class Patchline:
+cdef class Patchline(MaxRef):
     """Wraps a Max patchline (patch cord) object."""
 
-    cdef mx.t_object *ptr
-    cdef bint ptr_owner
-
-    def __cinit__(self):
-        self.ptr = NULL
-        self.ptr_owner = False
-
     def __repr__(self) -> str:
-        if self.ptr is NULL:
+        if not self._alive():
             return "<Patchline (null)>"
-        return f"<Patchline {<unsigned long long>self.ptr:#x}>"
+        return f"<Patchline {<unsigned long long>self._get():#x}>"
 
     @staticmethod
     cdef Patchline from_ptr(mx.t_object *ptr):
         """Create a Patchline object from a patchline pointer."""
         cdef Patchline patchline = Patchline.__new__(Patchline)
-        patchline.ptr = ptr
-        patchline.ptr_owner = False
+        patchline._borrow(ptr)
         return patchline
 
     def is_null(self) -> bool:
-        """Check if patchline pointer is null."""
-        return self.ptr is NULL
+        """Whether there is no patchline, or Max deleted it."""
+        return not self._alive()
 
     def get_box1(self) -> Box:
         """Get the source box."""
         if self.ptr is NULL:
             raise ValueError("Patchline is null")
-        cdef mx.t_object* box = mx.jpatchline_get_box1(self.ptr)
+        cdef mx.t_object* box = mx.jpatchline_get_box1(self._get())
         if box is NULL:
             return None
         return Box.from_ptr(box)
@@ -4672,7 +4747,7 @@ cdef class Patchline:
         """Get the destination box."""
         if self.ptr is NULL:
             raise ValueError("Patchline is null")
-        cdef mx.t_object* box = mx.jpatchline_get_box2(self.ptr)
+        cdef mx.t_object* box = mx.jpatchline_get_box2(self._get())
         if box is NULL:
             return None
         return Box.from_ptr(box)
@@ -4681,20 +4756,20 @@ cdef class Patchline:
         """Get the outlet number of the source box."""
         if self.ptr is NULL:
             raise ValueError("Patchline is null")
-        return mx.jpatchline_get_outletnum(self.ptr)
+        return mx.jpatchline_get_outletnum(self._get())
 
     def get_inletnum(self) -> int:
         """Get the inlet number of the destination box."""
         if self.ptr is NULL:
             raise ValueError("Patchline is null")
-        return mx.jpatchline_get_inletnum(self.ptr)
+        return mx.jpatchline_get_inletnum(self._get())
 
     def get_startpoint(self) -> tuple:
         """Get the start point as (x, y)."""
         if self.ptr is NULL:
             raise ValueError("Patchline is null")
         cdef double x, y
-        cdef mx.t_max_err err = mx.jpatchline_get_startpoint(self.ptr, &x, &y)
+        cdef mx.t_max_err err = mx.jpatchline_get_startpoint(self._get(), &x, &y)
         if err:
             raise ValueError("Failed to get startpoint")
         return (x, y)
@@ -4704,7 +4779,7 @@ cdef class Patchline:
         if self.ptr is NULL:
             raise ValueError("Patchline is null")
         cdef double x, y
-        cdef mx.t_max_err err = mx.jpatchline_get_endpoint(self.ptr, &x, &y)
+        cdef mx.t_max_err err = mx.jpatchline_get_endpoint(self._get(), &x, &y)
         if err:
             raise ValueError("Failed to get endpoint")
         return (x, y)
@@ -4713,13 +4788,13 @@ cdef class Patchline:
         """Get the hidden state."""
         if self.ptr is NULL:
             raise ValueError("Patchline is null")
-        return mx.jpatchline_get_hidden(self.ptr) != 0
+        return mx.jpatchline_get_hidden(self._get()) != 0
 
     def set_hidden(self, hidden: bool):
         """Set the hidden state."""
         if self.ptr is NULL:
             raise ValueError("Patchline is null")
-        cdef mx.t_max_err err = mx.jpatchline_set_hidden(self.ptr, 1 if hidden else 0)
+        cdef mx.t_max_err err = mx.jpatchline_set_hidden(self._get(), 1 if hidden else 0)
         if err:
             raise ValueError("Failed to set hidden state")
 
@@ -4727,14 +4802,14 @@ cdef class Patchline:
         """Get the next patchline in the linked list."""
         if self.ptr is NULL:
             raise ValueError("Patchline is null")
-        cdef mx.t_object* nextline = mx.jpatchline_get_nextline(self.ptr)
+        cdef mx.t_object* nextline = mx.jpatchline_get_nextline(self._get())
         if nextline is NULL:
             return None
         return Patchline.from_ptr(nextline)
 
     def pointer(self) -> int:
-        """Get the raw pointer value."""
-        return <unsigned long long>self.ptr
+        """Get the raw pointer value: 0 without a patchline."""
+        return <unsigned long long>self.ptr if self._alive() else 0
 
 
 # ----------------------------------------------------------------------------
@@ -4847,7 +4922,7 @@ cdef class Outlet:
 
         # Handle owner as either MaxObject or raw pointer
         if isinstance(owner, MaxObject):
-            owner_ptr = (<MaxObject>owner).ptr
+            owner_ptr = (<MaxObject>owner)._get()
         elif isinstance(owner, int):
             owner_ptr = <void*><unsigned long long>owner
         else:
@@ -4905,24 +4980,26 @@ cdef class Outlet:
         with nogil:
             mx.outlet_anything(o, s, 0, NULL)
 
-    def list(self, values: list):
-        """Send a list message."""
+    def list(self, values):
+        """Send a list message: values is a list or tuple."""
         if self.ptr is NULL:
             raise ValueError("Outlet is null")
         cdef void* o = self.ptr
-        cdef Atombuf atoms = Atombuf(values) # kept alive until the call returns
+        cdef Atombuf atoms = Atombuf(list(values)) # kept alive until the call returns
         cdef short ac = <short>atoms.ptr.a_argc
         cdef mx.t_atom* av = atoms.ptr.a_argv
         with nogil:
             mx.outlet_list(o, NULL, ac, av)
 
-    def anything(self, symbol: str, values: list):
-        """Send an arbitrary message."""
+    def anything(self, symbol: str, *args):
+        """Send any message: anything("note", 60, 100), or with one list of the arguments."""
         if self.ptr is NULL:
             raise ValueError("Outlet is null")
         cdef mx.t_symbol* s = str_to_sym(symbol)
         cdef void* o = self.ptr
-        cdef Atom atoms = Atom(values) # kept alive until the call returns
+        if len(args) == 1 and isinstance(args[0], (list, tuple)):
+            args = tuple(args[0])
+        cdef Atom atoms = Atom(*args) # kept alive until the call returns
         cdef short ac = <short>atoms.size
         cdef mx.t_atom* av = atoms.ptr
         with nogil:
@@ -4949,7 +5026,7 @@ def inlet_new(object owner, str message_name=None):
     cdef void* owner_ptr
 
     if isinstance(owner, MaxObject):
-        owner_ptr = (<MaxObject>owner).ptr
+        owner_ptr = (<MaxObject>owner)._get()
     elif isinstance(owner, int):
         owner_ptr = <void*><unsigned long long>owner
     else:
@@ -4987,7 +5064,7 @@ def proxy_new(object owner, long inlet_id, object stuffloc):
     cdef void* owner_ptr
 
     if isinstance(owner, MaxObject):
-        owner_ptr = (<MaxObject>owner).ptr
+        owner_ptr = (<MaxObject>owner)._get()
     elif isinstance(owner, int):
         owner_ptr = <void*><unsigned long long>owner
     else:
@@ -5023,7 +5100,7 @@ def proxy_getinlet(object owner) -> int:
     cdef mx.t_object* owner_ptr
 
     if isinstance(owner, MaxObject):
-        owner_ptr = (<MaxObject>owner).ptr
+        owner_ptr = (<MaxObject>owner)._get()
     elif isinstance(owner, int):
         owner_ptr = <mx.t_object*><unsigned long long>owner
     else:
@@ -5128,8 +5205,11 @@ cdef class Symbol:
 # api.Matrix
 
 cdef class Matrix:
-    """Interface to an existing Max jitter matrix."""
-    cdef jt.t_object *ptr
+    """Interface to an existing Max jitter matrix.
+
+    Each use looks the matrix up by name, and raises ValueError if there is none.
+    """
+    cdef jt.t_object *ptr # the last one found: use _get()
     cdef jt.t_jit_matrix_info info
     cdef char* data
     cdef public str name
@@ -5137,6 +5217,8 @@ cdef class Matrix:
     cdef Py_ssize_t _strides[jt.JIT_MATRIX_MAX_DIMCOUNT + 1]
     cdef int export_count # exported buffers awaiting release
     cdef long export_savelock # lock state to restore after the last release
+    cdef jt.t_object *export_ptr # the matrix that is locked for them
+    cdef size_t export_lock # counts the locks: a new matrix can have the address of a deleted one
 
     def __cinit__(self):
         self.ptr = NULL
@@ -5149,16 +5231,29 @@ cdef class Matrix:
 
     def __init__(self, str name):
         self.name = name
-        self.ptr = <jt.t_object*>jt.jit_object_findregistered(str_to_sym(name))
-        if not (self.ptr is not NULL and self.is_matrix()):
-            raise ValueError("could not retrieve a matrix object with name '{name}'")
         self.refresh()
+
+    cdef jt.t_object* _get(self) except NULL:
+        """The matrix of this name. Raises ValueError if there is none."""
+        cdef jt.t_object* ptr = <jt.t_object*>jt.jit_object_findregistered(str_to_sym(self.name))
+        if ptr is NULL or not jt.jit_object_method(ptr, jt._jit_sym_class_jit_matrix):
+            raise ValueError(f"no matrix named '{self.name}'")
+        if ptr != self.ptr:
+            self.ptr = ptr
+            self.refresh() # the info of the last matrix does not fit this one
+        return ptr
+
+    cdef bint _export_exists(self):
+        """Whether the matrix that is locked for a view still exists, under any name."""
+        cdef jt.t_symbol* name = jt.jit_object_findregisteredbyptr(self.export_ptr)
+        return name is not NULL and jt.jit_object_findregistered(name) == self.export_ptr
 
     def __getbuffer__(self, Py_buffer *buffer, int flags):
         cdef int i
         cdef Py_ssize_t total_elements = 1
         cdef Py_ssize_t calculated_len = 0
         cdef int export_ndim = 0
+        cdef long savelock = 0
 
         # Validate buffer pointer
         if buffer is NULL:
@@ -5249,9 +5344,17 @@ cdef class Matrix:
             else:
                 raise ValueError(f"Unsupported matrix type: {matrix_type}")
 
+            if self.export_count and self.export_ptr != self.ptr and self._export_exists():
+                raise BufferError("a view of another matrix is in use")
             # hold the lock so a resize cannot invalidate exported data
-            if self.export_count == 0:
-                self.export_savelock = <long>self.lock()
+            savelock = <long>self.lock()
+            # not locked: not the matrix that the earlier views locked
+            if self.export_count == 0 or self.export_ptr != self.ptr or savelock == 0:
+                self.export_count = 0
+                self.export_savelock = savelock
+                self.export_ptr = self.ptr
+                self.export_lock += 1
+            buffer.internal = <void*>self.export_lock
             self.export_count += 1
 
         except Exception as e:
@@ -5270,9 +5373,11 @@ cdef class Matrix:
             raise
 
     def __releasebuffer__(self, Py_buffer *buffer):
+        if <size_t>buffer.internal != self.export_lock:
+            return # a view of a matrix that Max deleted
         self.export_count -= 1
-        if self.export_count == 0:
-            self.unlock(self.export_savelock)
+        if self.export_count == 0 and self._export_exists():
+            jt.jit_object_method(self.export_ptr, jt._jit_sym_lock, self.export_savelock)
 
     def __repr__(self) -> str:
         return f"<Matrix '{self.name}'>"
@@ -5380,8 +5485,12 @@ cdef class Matrix:
     # predicates
 
     def is_matrix(self) -> bool:
-        """Checks if matrix pointer refers to an actual matrix"""
-        return <bint>jt.jit_object_method(self.ptr, jt._jit_sym_class_jit_matrix)
+        """Whether a matrix of this name exists"""
+        try:
+            self._get()
+        except ValueError:
+            return False
+        return True
 
     def is_char_matrix(self) -> bool:
         return self.type == "char"
@@ -5401,7 +5510,7 @@ cdef class Matrix:
         """helper wrapper method around jit_object_method_typed"""
         cdef Atom atom = Atom(*args)
         cdef Atom result = Atom.new(1)
-        jt.jit_object_method_typed(<jt.t_object*>self.ptr,
+        jt.jit_object_method_typed(<jt.t_object*>self._get(),
             str_to_sym(method), atom.size, atom.ptr, result.ptr
         )
         # Atom.new zeroes atoms: A_NOTHING means the method set no result
@@ -5412,14 +5521,14 @@ cdef class Matrix:
     def call_noreturn(self, str method, *args):
         """helper wrapper method around jit_object_method_typed"""
         cdef Atom atom = Atom(*args)
-        jt.jit_object_method_typed(<jt.t_object*>self.ptr,
+        jt.jit_object_method_typed(<jt.t_object*>self._get(),
             str_to_sym(method), atom.size, atom.ptr, NULL
         )
 
     def call_with_atoms(self, str method, Atom atom) -> Optional[object]:
         """helper wrapper method around jit_object_method_typed"""
         cdef Atom result = Atom.new(1)
-        jt.jit_object_method_typed(<jt.t_object*>self.ptr,
+        jt.jit_object_method_typed(<jt.t_object*>self._get(),
             str_to_sym(method), atom.size, atom.ptr, result.ptr
         )
         # Atom.new zeroes atoms: A_NOTHING means the method set no result
@@ -5431,7 +5540,7 @@ cdef class Matrix:
 
     def bang(self):
         """Outputs the currently stored matrix."""
-        jt.jit_object_method(self.ptr, mx.gensym("bang"))
+        jt.jit_object_method(self._get(), mx.gensym("bang"))
 
     def set_int(self, *values):
         """Set all cells to a value and output the result
@@ -5475,7 +5584,7 @@ cdef class Matrix:
 
     def clear(self):
         """Sets all matrix values to zero."""
-        jt.jit_object_method(<jt.t_object*>self.ptr, jt._jit_sym_clear)
+        jt.jit_object_method(<jt.t_object*>self._get(), jt._jit_sym_clear)
 
     def export_image(self, str filename, str filetype = "png"):
         """Export the current frame as an image file
@@ -5489,7 +5598,7 @@ cdef class Matrix:
         """
         assert filetype in ['png', 'tiff', 'jpeg'], "incompatible filetype"
         cdef Atom atom = Atom(filename, filetype)
-        jt.jit_object_method(self.ptr, mx.gensym("exportimage"), atom.size, atom.ptr)
+        jt.jit_object_method(self._get(), mx.gensym("exportimage"), atom.size, atom.ptr)
 
     def export_movie(self, str filename, float fps, str codec, str quality, int timescale):
         """Export a matrix as a movie
@@ -5501,7 +5610,7 @@ cdef class Matrix:
         specified, a file dialog will open to let you choose a file.
         """
         cdef Atom atom = Atom(filename, fps, codec, quality, timescale)
-        jt.jit_object_method(self.ptr, mx.gensym("exportmovie"), atom.size, atom.ptr)
+        jt.jit_object_method(self._get(), mx.gensym("exportmovie"), atom.size, atom.ptr)
 
     def exprfill(self, str expr, int plane = 0):
         """Evaluate an expression to fill the matrix
@@ -5517,7 +5626,7 @@ cdef class Matrix:
         multiple times once for each plane you wish to fill.
         """
         cdef Atom atom = Atom(plane, expr)
-        jt.jit_object_method(self.ptr, mx.gensym("exprfill"), atom.size, atom.ptr)
+        jt.jit_object_method(self._get(), mx.gensym("exprfill"), atom.size, atom.ptr)
 
     def fill_plane(self, int value = 0, int plane = 0):
         """Fill a plane with a specified value
@@ -5529,7 +5638,7 @@ cdef class Matrix:
         value.
         """
         cdef Atom atom = Atom(plane, value)
-        jt.jit_object_method(self.ptr, mx.gensym("fillplane"), atom.size, atom.ptr)
+        jt.jit_object_method(self._get(), mx.gensym("fillplane"), atom.size, atom.ptr)
 
     def get_cell(self, *positions) -> list[int | float]:
         """Report cell values
@@ -5550,7 +5659,7 @@ cdef class Matrix:
                 long *rac, t_atom *rav)  // receive
         """
         assert len(positions) == self.ndim, f"wrong number of position, should be {self.ndim}"
-        assert jt.jit_object_method(self.ptr, jt._jit_sym_class_jit_matrix)
+        assert jt.jit_object_method(self._get(), jt._jit_sym_class_jit_matrix)
 
         cdef int i
         cdef long savelock
@@ -5564,7 +5673,7 @@ cdef class Matrix:
 
         savelock = <long>self.lock()
 
-        jt.jit_object_method_typed(<jt.t_object*>self.ptr,
+        jt.jit_object_method_typed(<jt.t_object*>self._get(),
             str_to_sym("getcell"), atom.size, atom.ptr, &rv
         )
         rvarr = <mx.t_object *>jt.jit_atom_getobj(&rv)
@@ -5621,7 +5730,7 @@ cdef class Matrix:
         imported (the default is 0).
         """
         cdef Atom atom = Atom(filename, timeoffset)
-        jt.jit_object_method(self.ptr, mx.gensym("importmovie"), atom.size, atom.ptr)
+        jt.jit_object_method(self._get(), mx.gensym("importmovie"), atom.size, atom.ptr)
 
     def add_gl_texture(self, str texture_name):
         """Copy a texture to the matrix
@@ -5631,7 +5740,7 @@ cdef class Matrix:
         Copies the texture specified by `texture-name` to the matrix.
         """
         cdef Atom atom = Atom(texture_name)
-        jt.jit_object_method(self.ptr, mx.gensym("jit_gl_texture"), atom.size, atom.ptr)
+        jt.jit_object_method(self._get(), mx.gensym("jit_gl_texture"), atom.size, atom.ptr)
 
     def read(self, str filename):
         """Read Jitter binary data files (.jxf)
@@ -5643,7 +5752,7 @@ cdef class Matrix:
         file.
         """
         cdef Atom atom = Atom(filename)
-        jt.jit_object_method(self.ptr, mx.gensym("read"), atom.size, atom.ptr)
+        jt.jit_object_method(self._get(), mx.gensym("read"), atom.size, atom.ptr)
 
     def set_all(self, *args):
         """Set all cells to a value (_jit_sym_setall)
@@ -5797,24 +5906,25 @@ cdef class Matrix:
 
     def lock(self) -> int:
         """lock matrix and return savelock id"""
-        return <long>jt.jit_object_method(self.ptr, jt._jit_sym_lock, 1)
+        return <long>jt.jit_object_method(self._get(), jt._jit_sym_lock, 1)
 
     def unlock(self, int savelock):
         """unlock matrix using prior savelock"""
-        jt.jit_object_method(self.ptr, jt._jit_sym_lock, savelock)
+        jt.jit_object_method(self._get(), jt._jit_sym_lock, savelock)
 
     def refresh(self):
         """updates matrix info and data"""
-        jt.jit_object_method(<jt.t_object*>self.ptr, jt._jit_sym_getinfo, &self.info)
+        jt.jit_object_method(<jt.t_object*>self._get(), jt._jit_sym_getinfo, &self.info)
 
         # self.info.flags = jt.JIT_MATRIX_DATA_REFERENCE | jt.JIT_MATRIX_DATA_PACK_TIGHT
         # self.info.flags = jt.JIT_MATRIX_DATA_HANDLE | jt.JIT_MATRIX_DATA_PACK_TIGHT
         self.info.flags = jt.JIT_MATRIX_DATA_HANDLE | jt.JIT_MATRIX_DATA_PACK_TIGHT | jt.JIT_MATRIX_DATA_FLAGS_USE
 
-        jt.jit_object_method(<jt.t_object*>self.ptr, jt._jit_sym_getdata, &self.data)
+        jt.jit_object_method(<jt.t_object*>self._get(), jt._jit_sym_getdata, &self.data)
 
     def get_data(self) -> list[object]:
         """retrieve data from matrix as contiguous array."""
+        self.refresh() # for the type
         if self.is_char_matrix():
             return self.get_char_data()
         elif self.is_long_matrix():
@@ -5913,6 +6023,7 @@ cdef class Matrix:
 
     def set_data(self, list[object] data):
         """retrieve data from matrix as contiguous array."""
+        self.refresh() # for the type
         if self.is_char_matrix():
             self.set_char_data(data)
         elif self.is_long_matrix():
@@ -6009,7 +6120,7 @@ cdef class Matrix:
             if ((self.data is NULL) or (plane >= self.info.planecount) or (plane < 0)):
                 # jt.jit_error_sym(x, jt._jit_sym_err_calculate)
                 error("cannot set data to matrix")
-                jt.jit_object_method(self.ptr, jt._jit_sym_lock, savelock)
+                jt.jit_object_method(self._get(), jt._jit_sym_lock, savelock)
                 return
 
             # limited to filling at most into 2 dimensions per list
@@ -6083,6 +6194,7 @@ cdef class Matrix:
     def myfill2d(self):
         cdef int i, j, z = 0
         cdef char* p = NULL
+        self.refresh()
         cdef char* bp = self.data
 
         xs = list(range(self.height * self.width * self.planecount))
@@ -6928,24 +7040,22 @@ cdef class PyExternal:
 
     cdef out_sym(self, str arg):
         """Send a symbol to the outlet."""
-        cdef void* o = <void*>px.get_outlet(self.get())
+        cdef void* o = left_outlet(self.get())
         cdef mx.t_symbol* s = str_to_sym(arg)
         with nogil: # downstream objects may wait on a thread that needs the GIL
             mx.outlet_anything(o, s, 0, NULL)
 
-    cdef out_float(self, float arg):
+    cdef out_float(self, double arg):
         """Send a float to the outlet."""
-        cdef void* o = <void*>px.get_outlet(self.get())
-        cdef double f = arg
+        cdef void* o = left_outlet(self.get())
         with nogil:
-            mx.outlet_float(o, f)
+            mx.outlet_float(o, arg)
 
-    cdef out_int(self, int arg):
+    cdef out_int(self, mx.t_atom_long arg):
         """Send an integer to the outlet."""
-        cdef void* o = <void*>px.get_outlet(self.get())
-        cdef long n = arg
+        cdef void* o = left_outlet(self.get())
         with nogil:
-            mx.outlet_int(o, n)
+            mx.outlet_int(o, arg)
 
     cdef out_list(self, list arg):
         """Send a list to the outlet.
@@ -6964,7 +7074,7 @@ cdef class PyExternal:
                 atom.set_symbol(i, elem)
             else:
                 continue
-        cdef void* o = <void*>px.get_outlet(self.get())
+        cdef void* o = left_outlet(self.get())
         cdef mx.t_symbol* s = mx.gensym("list")
         cdef short ac = <short>atom.size
         cdef mx.t_atom* av = atom.ptr
@@ -6991,7 +7101,7 @@ cdef class PyExternal:
         """Send atoms to an outlet in your Max object, handling complex datatypes
         that may be present in those atoms.
         """
-        cdef void* o = <void*>px.get_outlet(self.get())
+        cdef void* o = left_outlet(self.get())
         cdef long ac = atoms.size
         cdef mx.t_atom* av = atoms.ptr
         with nogil: # downstream objects may wait on a thread that needs the GIL
@@ -7045,7 +7155,7 @@ cdef class Object(MaxObject):
             (lambda: (self.__class__.__name__.lower()))()
         ) # deferred execution to capture subclass class name
 
-        self.ptr = self._object_ptr_from_existing(self._classname, self.name)
+        self._borrow(self._object_ptr_from_existing(self._classname, self.name))
         self.ptr_owner = False
         if self.ptr is NULL:
             self.ptr = self._object_ptr_from_new(
@@ -7198,13 +7308,14 @@ cdef class Table(Object):
         self._namespace = kwds.get('namespace', 'box')
         self._classname = "table"
 
-        self.ptr = self._object_ptr_from_existing(self._classname, name)
+        self._borrow(self._object_ptr_from_existing(self._classname, name))
         self.ptr_owner = False
         if self.ptr is not NULL:
             check = mx.table_get(str_to_sym(name), &self.storage, &self.size)
             if check == 0: # i.e is found
                 return
 
+        self._borrow(NULL)
         self.ptr = self._object_ptr_from_new(
             self._classname, self.name, self._namespace, args)
         self.ptr_owner = True
@@ -7544,7 +7655,7 @@ cdef class Table(Object):
 
         This is a an attribute so need special methods
         """
-        cdef mx.t_max_err err = mx.object_attr_setlong(<mx.t_object*>self.ptr,
+        cdef mx.t_max_err err = mx.object_attr_setlong(<mx.t_object*>self._get(),
             mx.gensym("embed"), <long>value)
         if err:
             raise TypeError("could not set embed attribute")
@@ -8301,7 +8412,7 @@ def clock_getftime() -> float:
 cdef void* schedulable(Outlet outlet) except NULL:
     """Return the pointer of an outlet that is cleared when its object is deleted."""
     if outlet is None or not outlet.tracked:
-        raise TypeError("needs the Outlet that get_outlet() returns")
+        raise TypeError("needs the Outlet that get_outlet() returns, or one of self._outlets")
     if outlet.ptr is NULL:
         raise ValueError("Outlet is null: its py object was deleted")
     return outlet.ptr
@@ -8598,103 +8709,179 @@ cdef class ITM:
 # api.TimeObject
 
 cdef class TimeObject:
-    """A wrapper class for Max time objects.
+    """A time value with units that can call a Python function in transport time.
 
-    TimeObject provides high-level tempo-based scheduling functionality.
+        t = api.TimeObject(callback)
+        t.delay("4n")
+
+    Values, as in Max: a number is ms; "4n", "8nt", "1.2.0" (bars.beats.units),
+    "480 ticks", "500 ms", "2 hz", "22050 samples", "00:00:01.5".
+
+    A delay in note values, bars or ticks follows the tempo and waits while the
+    transport is stopped. The others do not need the transport. The callback runs on
+    the main thread. The TimeObject stops when its `py` object is deleted.
     """
 
-    cdef mx.t_timeobject* ptr
-    cdef bint ptr_owner
-    cdef object owner
+    cdef px.py_clock* ptr
+    cdef readonly object callback
+    cdef object _value
+    cdef object _quantize
 
     def __cinit__(self):
         self.ptr = NULL
-        self.ptr_owner = False
-        self.owner = None
 
     def __dealloc__(self):
-        if self.ptr is not NULL and self.ptr_owner:
-            mx.freeobject(<mx.t_object*>self.ptr)
+        if self.ptr is not NULL:
+            px.py_clock_free(self.ptr)
             self.ptr = NULL
 
-    def __repr__(self):
-        if self.ptr is NULL:
-            return "<TimeObject (uninitialized)>"
-        unit = "ms" if self.is_fixed else "ticks"
-        value = self.ms if self.is_fixed else self.ticks
-        return f"<TimeObject {value:.2f} {unit}>"
+    def __init__(self, callback=None, value=0, quantize=None, transport=None):
+        """Create a new TimeObject.
 
-    @staticmethod
-    cdef TimeObject from_ptr(mx.t_timeobject* ptr):
-        """Create a TimeObject wrapper from an existing pointer."""
-        cdef TimeObject timeobj = TimeObject.__new__(TimeObject)
-        timeobj.ptr = ptr
-        timeobj.ptr_owner = False
-        return timeobj
+        Args:
+            callback: function called without arguments; only delay() and tick() need it
+            value: the time value
+            quantize: delay() ends on a multiple of this tempo-relative value, such as "4n"
+            transport: name of a transport (None for the global one)
+        """
+        if callback is not None and not callable(callback):
+            raise TypeError("TimeObject: callback must be callable")
+        time_atoms(value)
+        quantize_atoms(quantize)
+        self.callback = callback
+        if self.ptr is NULL:
+            self.ptr = px.py_timer_new(caller_py_object(), <PyObject*>self,
+                                       str_to_sym(transport) if transport is not None else NULL)
+            if self.ptr is NULL:
+                raise MemoryError("could not create a time object")
+        self.value = value
+        self.quantize = quantize
+
+    cdef mx.t_timeobject* time(self) except NULL:
+        cdef mx.t_timeobject* time = NULL
+        if self.ptr is not NULL:
+            time = px.py_timer_time(self.ptr)
+        if time is NULL:
+            raise RuntimeError("TimeObject: its py object was deleted")
+        return time
+
+    def __repr__(self):
+        return f"<TimeObject {self._value!r}>"
+
+    @property
+    def value(self):
+        """The time value as it was set. A new value applies from the next delay()."""
+        return self._value
+
+    @value.setter
+    def value(self, value):
+        cdef Atom atoms = time_atoms(value)
+        mx.time_setvalue(self.time(), NULL, atoms.size, atoms.ptr)
+        self._value = value
+
+    @property
+    def quantize(self):
+        """delay() ends on a multiple of this tempo-relative value. None: no quantization."""
+        return self._quantize
+
+    @quantize.setter
+    def quantize(self, value):
+        cdef Atom atoms = quantize_atoms(value)
+        self.time()
+        mx.time_setvalue(px.py_timer_quantize(self.ptr), NULL, atoms.size, atoms.ptr)
+        self._quantize = value
+
+    def delay(self, value=None):
+        """Call the callback once, after the time value. Replaces a delay that is still running.
+
+        Args:
+            value: a new time value (None to keep the current one)
+        """
+        if self.callback is None:
+            raise TypeError("TimeObject: delay() needs a callback")
+        if value is not None:
+            self.value = value
+        mx.time_schedule(self.time(), NULL if self._quantize is None else px.py_timer_quantize(self.ptr))
 
     def stop(self):
-        """Stop the currently scheduled time object."""
-        if self.ptr is NULL:
-            raise RuntimeError("TimeObject is not initialized")
-        mx.time_stop(self.ptr)
+        """Cancel the delay, and a callback that waits for the main thread."""
+        if self.ptr is not NULL:
+            px.py_clock_unset(self.ptr)
 
     def tick(self):
-        """Execute the time object's task and reschedule if needed."""
-        if self.ptr is NULL:
-            raise RuntimeError("TimeObject is not initialized")
-        mx.time_tick(self.ptr)
+        """Call the callback now. A running delay starts again."""
+        if self.callback is None:
+            raise TypeError("TimeObject: tick() needs a callback")
+        mx.time_tick(self.time())
 
     @property
     def ms(self):
-        """Get the time object's value in milliseconds."""
-        if self.ptr is NULL:
-            raise RuntimeError("TimeObject is not initialized")
-        return mx.time_getms(self.ptr)
+        """The time value in milliseconds, at the current tempo. Can be set."""
+        return mx.time_getms(self.time())
+
+    @ms.setter
+    def ms(self, value):
+        self.value = <double>value
 
     @property
     def ticks(self):
-        """Get the time object's value in ticks."""
-        if self.ptr is NULL:
-            raise RuntimeError("TimeObject is not initialized")
-        return mx.time_getticks(self.ptr)
+        """The time value in ticks, at the current tempo. Can be set."""
+        return mx.time_getticks(self.time())
+
+    @ticks.setter
+    def ticks(self, value):
+        self.value = f"{<double>value!r} ticks"
 
     @property
     def is_fixed(self):
-        """Check if this time object uses fixed (ms-based) values.
-
-        Returns:
-            True if fixed, False if tempo-relative
-        """
-        if self.ptr is NULL:
-            raise RuntimeError("TimeObject is not initialized")
-        return bool(mx.time_isfixedunit(self.ptr))
+        """True if the value is in ms, hz, samples or hh:mm:ss, False if it is tempo-relative."""
+        return bool(mx.time_isfixedunit(self.time()))
 
     @property
     def phase(self):
-        """Get the phase information from the associated ITM.
-
-        Returns:
-            Tuple of (phase, slope, ticks)
-        """
-        if self.ptr is NULL:
-            raise RuntimeError("TimeObject is not initialized")
+        """The position of the transport within the time value: (phase, slope, ticks)."""
         cdef double phase = 0.0
         cdef double slope = 0.0
         cdef double ticks = 0.0
-        mx.time_getphase(self.ptr, &phase, &slope, &ticks)
+        mx.time_getphase(self.time(), &phase, &slope, &ticks)
         return (phase, slope, ticks)
 
     @property
     def itm(self):
-        """Get the ITM object associated with this time object.
+        """The ITM of its transport."""
+        cdef mx.t_itm* ptr = <mx.t_itm*>mx.time_getitm(self.time())
+        if ptr is NULL:
+            raise RuntimeError("TimeObject: no transport")
+        cdef ITM itm = ITM.from_ptr(ptr, sym_to_str(mx.itm_getname(ptr)))
+        mx.itm_reference(ptr) # it can outlive this object
+        itm.ptr_owner = True
+        return itm
 
-        Returns:
-            ITM instance
-        """
-        if self.ptr is NULL:
-            raise RuntimeError("TimeObject is not initialized")
-        cdef mx.t_itm* itm_ptr = <mx.t_itm*>mx.time_getitm(self.ptr)
-        return ITM.from_ptr(itm_ptr)
+
+_TEMPO_VALUE = re.compile(r"(1|2|4|8|16|32|64|128)n[dt]?|\d+\.\d+\.\d+|(\d+\.?\d*|\.\d+)(e[+-]?\d+)? ticks")
+_FIXED_VALUE = re.compile(r"(\d+\.?\d*|\.\d+)(e[+-]?\d+)? (ms|hz|samples)|\d+:\d+:\d+(\.\d+)?")
+
+
+cdef Atom time_atoms(value):
+    """The atoms of a time value. time_setvalue() reports no errors, so check it here."""
+    if isinstance(value, str):
+        if not (_TEMPO_VALUE.fullmatch(value) or _FIXED_VALUE.fullmatch(value)):
+            raise ValueError(f"not a time value: {value!r}")
+        number, _, unit = value.partition(" ")
+        return Atom(float(number), unit) if unit else Atom(value)
+    number = float(value)
+    if not isfinite(number) or number < 0:
+        raise ValueError(f"not a time value: {value!r}")
+    return Atom(number)
+
+
+cdef Atom quantize_atoms(value):
+    """The atoms of a quantization interval, which must be tempo-relative."""
+    if value is None:
+        return Atom(0.0)
+    if not (isinstance(value, str) and _TEMPO_VALUE.fullmatch(value)):
+        raise ValueError(f"quantize needs a tempo-relative value such as '4n', not {value!r}")
+    return time_atoms(value)
 
 
 # api.SysThread
@@ -9402,15 +9589,40 @@ def get_outlet() -> Outlet:
     cdef Outlet outlet
     if existing is not NULL:
         return <Outlet><object>existing
-    outlet = Outlet.from_ptr(px.get_outlet(x))
+    outlet = Outlet.from_ptr(left_outlet(x))
     outlet.tracked = True
     px.py_set_outlet_object(x, <PyObject*>outlet)
     return outlet
 
-def preset_store(str message, *args):
-    """Save a message in the [preset] that is storing. Recall sends it to the `py` object.
+def external(cls):
+    """Decorator: the class that makes a [py_ext] object of this script."""
+    cls.__max_external__ = True
+    return cls
 
-    Only for the code of @onpreset.
+def _ext_outlets() -> tuple:
+    """The outlets of the [py_ext] whose code runs. It sets them as self._outlets."""
+    cdef px.t_py* x = px.py_running_object()
+    cdef void* ptr
+    cdef Outlet outlet
+    cdef list outlets = []
+    while x is not NULL:
+        ptr = px.py_ext_outlet(x, len(outlets))
+        if ptr is NULL:
+            break
+        outlet = Outlet.from_ptr(ptr)
+        outlet.tracked = True
+        outlets.append(outlet)
+    return tuple(outlets)
+
+def value_changed():
+    """Tell [pattr] that getvalue() of this [py_ext] script returns a new value."""
+    if not px.py_ext_value_changed(caller_py_object()):
+        raise RuntimeError("value_changed: only valid in the script of a [py_ext]")
+
+def preset_store(str message, *args):
+    """Save a message in the [preset] that is storing. Recall sends it to the object.
+
+    Only for the code of @onpreset, and the preset method of a [py_ext] script.
 
         preset_store("exec", f"x = {x!r}")
 
@@ -9424,7 +9636,7 @@ def preset_store(str message, *args):
             raise ValueError(f"[preset] stores 32-bit integers, got {arg}")
     cdef int err = px.py_preset_store(caller_py_object(), str_to_sym(message), atoms.size, atoms.ptr)
     if err == -1:
-        raise RuntimeError("preset_store: only valid in the @onpreset code")
+        raise RuntimeError("preset_store: only valid in the @onpreset code, or the preset method of a [py_ext] script")
     if err == -2:
         raise ValueError(f"[preset] stores at most 29 arguments, got {atoms.size}")
 
@@ -9478,12 +9690,9 @@ def get_buffer(name: str) -> Buffer:
     buf = ext.get_buffer(name)
     return buf
 
-def get_max():
-    """Get the Max object."""
-    cdef mx.t_object *maxobj = <mx.t_object*>mx.object_new(
-            mx.gensym("nobox"), mx.gensym("max"))
-    if maxobj is NULL:
-        error("could not get max object")
+def get_max() -> Max:
+    """Get the Max application."""
+    return Max()
 
 
 # buffer helpers

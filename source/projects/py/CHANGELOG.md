@@ -21,6 +21,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Added `@onpreset` and `api.preset_store`, which save an object's state in `[preset]`.
 
+- Added `py_ext`, an object that a Python class defines, ported from `pktpy_ext`, with `api.external` and `api.value_changed`. It is a second class in `py.mxo`, over an external of its own, so that it shares the interpreter and `api` with `py`; `init/py-objectmappings.txt` tells Max the file. Unlike `pktpy_ext`, it reports a message that has no method. It has no `@thread`, because CPython has one GIL, and no `@namespace`, because modules share data.
+
+- Added a working constructor to `api.TimeObject`, with `value`, `quantize` and `delay`. Nothing could create one before: its pointer was always NULL, and `TimeObject(callback)` raised `TypeError`. Each has a hidden object of class `py_timer` as owner, over the `py` object itself, because `time_new` needs an attribute of the owner's class for each time value, and a script can make any number.
+
+- Added a version number, 0.5.0, in `py_version.h`, `api.__version__` and the `Info.plist` of `py.mxo`. It continues from py-js 0.4.0.
+
+- Added `docs/api.md`, a guide to the `api` module by task. It replaces `source/projects/py/api.md`, which listed many methods that do not exist.
+
 - Added `tests/host_harness`, which runs the real `py.c` and `api.c` in a fake Max.
 
 - Added the interface `py_repl` uses to run code in a `py` namespace: `A_CANT` methods `repl_abi`, `repl_run`, `repl_complete`, `repl_names` and `repl_interrupt`, declared in `py_repl_abi.h`. The REPL logic is `py_repl_support.py`, embedded as `py_repl_support.h` by `scripts/py2c.py` and loaded into a private module, so it is tested with plain Python (`make test`). `repl_interrupt` queues `KeyboardInterrupt` with `Py_AddPendingCall`, which needs no GIL, so a polling thread can stop a run on the busy main thread. `tests/repl_harness` checks the methods headless; `patchers/tests/test_py_repl/test_repl_abi.maxpat` checks them in Max through `ctypes`. Spec: `docs/dev/py_repl-spec.md`.
@@ -38,6 +46,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Double-click now opens a window with a `py_code` box, with Save, Load, Revert and Run buttons. `jed` has no Python highlighting; it still opens when `py_code` is missing. Save writes the file the text came from, and `@file` is read when the editor first opens. `py_editor_abi.h` declares the interface.
+
+- Changed `Outlet.anything` to also take separate arguments, as in `anything("note", 60, 100)`, and `Outlet.list` to also take a tuple.
 
 - Changed `api` calls from an imported module to act on the `py` object whose code is running, over the newest instance. In a Python thread of such a module there is none, and the call now raises `RuntimeError`, over sending from an object that may be the wrong one. Save an `Outlet` from `get_outlet()` for the thread, or start it with a function of the `py` object.
 
@@ -61,11 +71,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Fixed `api.PyExternal` and `api.PyMxObject` using freed memory after their `py` object was deleted, for example when an imported module saved one. They now raise `RuntimeError`. Each use checks Max's registry for the object, over a list in `api` of wrappers to clear.
 
+- Fixed `api` wrappers using freed memory after Max deleted their object, as when a user deletes a box. `MaxObject`, its subclasses, `Patcher`, `Box` and `Patchline` kept a pointer that nothing cleared. They now raise `RuntimeError`, and `exists()` tells. One hidden object receives the deletions from Max for all wrappers, over each `py` object receiving its own, because a wrapper in an imported module can outlive the `py` object that made it. `List.get` and `Hashtab.lookup` return the stored wrapper, so they raise for a deleted object too.
+
+- Fixed `api.Matrix` using freed memory after its `jit.matrix` was deleted. It looks the matrix up by name at each use, as `Buffer` does, and raises `ValueError` without one.
+
+- Fixed a crash in `api.Database` before `open` and after `close`: its methods, and the views and results of an earlier `open`, now raise `RuntimeError`. `view_create` raises `ValueError` if Max cannot create the view.
+
 - Fixed `api.Buffer` using freed memory after its `buffer~` was deleted or replaced, or after its `py` object was deleted. `py` did not pass `buffer~` notifications to the references, and freed none of them with the object. `Buffer` now looks the `buffer~` up at each use, over caching its pointer, so it also finds a new `buffer~` of the same name; without one it raises `ValueError`. Locks that a view such as `numpy.asarray(buf)` holds are released before the `buffer~` goes. Python cannot revoke the view, so the console shows an error if one was in use; `numpy.array(buf)` makes a copy that is safe to keep. Ported from pktpy.
 
 - Fixed `api` and NumPy failing in a new `py` object after the last one was deleted (`module 'api' has no attribute 'PyExternal'`, `cannot load module more than once per process`). `py` finalized Python with its last object, and neither module can start twice in a process. Another external using the same Python, such as `zedit`, could also hang. Python now runs until Max quits, when `atexit` handlers run. Finalizing at quit could hang Max if another external then called Python. Deleting the last `py` therefore no longer reloads edited modules; send `reload`.
 
 - Fixed `@max_execution_time`, which nothing read. A watchdog thread now raises `CodeTimeout` in code past the limit. The `BALANCED` preset now defaults to 0 (no limit), over 5000, because a limit also stops long imports; `PERMISSIVE`, the preset in use, already did. A patch that saved another value now gets that limit.
+
+- Fixed `api.out`, which raised `OverflowError` for an `int` outside 32 bits and rounded a `float` to 32 bits, so 0.1 went out as 0.10000000149, and `api.get_max`, which returned `None`.
 
 - Fixed `api.Clock`, which never called its callback: `clock_new` received `NULL` as its function. The callback now runs on the main thread, over the scheduler thread, which would otherwise wait for the GIL and delay other events. A `Clock` without a callable now raises `TypeError`.
 

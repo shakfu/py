@@ -18,6 +18,12 @@ set(PROJECT_SOURCE
 	$<$<BOOL:${INCLUDE_API_MODULE}>:${API_C_FILE}>
 )
 
+# Info.plist.in takes PACKAGE_VERSION
+set(VERSION_FILE ${CMAKE_CURRENT_SOURCE_DIR}/py_version.h)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${VERSION_FILE})
+file(STRINGS ${VERSION_FILE} PACKAGE_VERSION REGEX "define PY_MXO_VERSION")
+string(REGEX REPLACE ".*\"(.*)\".*" "\\1" PACKAGE_VERSION "${PACKAGE_VERSION}")
+
 python3_external(
     PROJECT_NAME ${PROJECT_NAME}
     BUILD_VARIANT ${BUILD_VARIANT}
@@ -95,11 +101,13 @@ if(CYTHON_PROGRAM)
 	set_tests_properties(py_api_stub PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
-# py_repl_support.py and its embedded header; plain Python, no pytest needed
+# py_repl_support.py, py_ext_support.py and their embedded headers; plain Python, no pytest needed
 find_program(PY_TEST_PYTHON python3)
 if(PY_TEST_PYTHON)
 	add_test(NAME py_repl_support
 		COMMAND ${PY_TEST_PYTHON} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_py_repl_support.py)
+	add_test(NAME py_ext_support
+		COMMAND ${PY_TEST_PYTHON} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_py_ext_support.py)
 	add_test(NAME py_modules
 		COMMAND ${PY_TEST_PYTHON} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_module_tests.py)
 endif()

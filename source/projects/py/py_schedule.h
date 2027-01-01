@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// py_schedule.h: the C side of api.schedule() and api.Clock, for py.c.
+// py_schedule.h: the C side of api.schedule(), api.Clock and api.TimeObject, for py.c.
 //
 // api.schedule(): Python fills a queue, and a C clock sends each message at its
 // time, on the scheduler thread with Overdrive on. No Python runs then.
@@ -7,10 +7,15 @@
 // api.Clock: the callback runs on the main thread. A tick on the scheduler thread
 // sets a qelem, so that thread never waits for the GIL, which would delay the queue.
 //
+// api.TimeObject: a py_clock with Max time objects in place of the clock. They need an
+// owner whose class has their attributes: the hidden object py_timer.
+//
 // Lock order: GIL, then py_sched_mutex. The mutex is never held during output.
 
 #ifndef PY_SCHEDULE_H
 #define PY_SCHEDULE_H
+
+#include "ext_time.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -153,11 +158,23 @@ long py_unschedule(void* outlet)
 /*--------------------------------------------------------------------------*/
 /* Clocks. The GIL guards the lists. */
 
+/* Owns the time objects of an api.TimeObject. */
+typedef struct py_timer {
+    t_object ob;
+    struct py_clock* c;
+    t_timeobject* time;    // these two are NULL when closed
+    t_timeobject* quantize;
+} py_timer;
+
+static t_class* py_timer_class = NULL;
+
 typedef struct py_clock {
-    PyObject* obj;         // the api.Clock, borrowed; NULL: closed
+    PyObject* obj;         // the api.Clock or api.TimeObject, borrowed; NULL: closed
     t_py* owner;
-    void* clock;
+    void* clock;           // NULL in a TimeObject
+    struct py_timer* timer; // NULL in a Clock
     void* qelem;           // the mutex guards it, for the tick
+    uint64_t serial;       // counts the clocks made
     struct py_clock* next;
 } py_clock;
 
@@ -166,6 +183,7 @@ typedef struct py_clock {
 static py_clock* py_clocks = NULL;
 static py_clock* py_retired = NULL; // oldest first: a tick in flight may still read them
 static long py_retired_count = 0;
+static uint64_t py_clock_serial = 0;
 
 /* Main thread: run the callback. */
 static void py_clock_run(py_clock* c)
@@ -181,7 +199,7 @@ static void py_clock_run(py_clock* c)
         PyObject* result = callback ? PyObject_CallNoArgs(callback) : NULL;
         if (!result) {
             if (c->obj) { // else the callback deleted x
-                py_handle_error(x, "Clock callback failed");
+                py_handle_error(x, c->timer ? "TimeObject callback failed" : "Clock callback failed");
             }
             PyErr_Clear();
         }
@@ -193,17 +211,28 @@ static void py_clock_run(py_clock* c)
     PyGILState_Release(gstate);
 }
 
-static void py_clock_tick(py_clock* c)
+static void py_clock_defer(py_clock* c)
 {
-    if (systhread_ismainthread()) {
-        py_clock_run(c);
-        return;
-    }
     systhread_mutex_lock(py_sched_mutex); // the main thread may be closing it
     if (c->qelem) {
         qelem_set(c->qelem);
     }
     systhread_mutex_unlock(py_sched_mutex);
+}
+
+static void py_clock_tick(py_clock* c)
+{
+    if (systhread_ismainthread()) {
+        py_clock_run(c);
+    } else {
+        py_clock_defer(c);
+    }
+}
+
+/* Never runs the callback here: it could free the time object that Max is executing. */
+static void py_timer_tick(py_timer* t)
+{
+    py_clock_defer(t->c);
 }
 
 static void py_clock_close(py_clock* c)
@@ -216,27 +245,78 @@ static void py_clock_close(py_clock* c)
     void* qelem = c->qelem;
     c->qelem = NULL;
     systhread_mutex_unlock(py_sched_mutex);
-    clock_unset(c->clock);
-    object_free(c->clock);
-    c->clock = NULL;
+    if (c->timer) {
+        time_stop(c->timer->time);
+        object_free(c->timer->time);
+        object_free(c->timer->quantize);
+        c->timer->time = c->timer->quantize = NULL;
+    } else {
+        clock_unset(c->clock);
+        object_free(c->clock);
+        c->clock = NULL;
+    }
     qelem_free(qelem);
+}
+
+static void py_clock_add(py_clock* c, t_py* x, PyObject* obj)
+{
+    c->obj = obj;
+    c->owner = x;
+    c->serial = ++py_clock_serial;
+    c->qelem = qelem_new(c, (method)py_clock_run);
+    c->next = py_clocks;
+    py_clocks = c;
 }
 
 struct py_clock* py_clock_new(t_py* x, PyObject* obj)
 {
     py_clock* c = (py_clock*)sysmem_newptrclear(sizeof(py_clock));
     if (c) {
-        c->obj = obj;
-        c->owner = x;
         c->clock = clock_new(c, (method)py_clock_tick);
-        c->qelem = qelem_new(c, (method)py_clock_run);
-        c->next = py_clocks;
-        py_clocks = c;
+        py_clock_add(c, x, obj);
     }
     return c;
 }
 
-/* For the destructor of api.Clock. */
+/* A py_clock for an api.TimeObject. transport: NULL for the global one. */
+struct py_clock* py_timer_new(t_py* x, PyObject* obj, t_symbol* transport)
+{
+    py_clock* c = (py_clock*)sysmem_newptrclear(sizeof(py_clock));
+    py_timer* t = c ? (py_timer*)object_alloc(py_timer_class) : NULL;
+    if (t) {
+        t->c = c;
+        t->time = (t_timeobject*)time_new(&t->ob, gensym("delaytime"), (method)py_timer_tick, TIME_FLAGS_USECLOCK);
+        t->quantize = (t_timeobject*)time_new(&t->ob, gensym("quantize"), NULL, TIME_FLAGS_TICKSONLY);
+    }
+    if (!t || !t->time || !t->quantize) {
+        if (t) {
+            object_free(t->time);
+            object_free(t->quantize);
+            object_free(t);
+        }
+        sysmem_freeptr(c);
+        return NULL;
+    }
+    if (transport) {
+        object_attr_setsym(t, gensym("transport"), transport);
+    }
+    c->timer = t;
+    py_clock_add(c, x, obj);
+    return c;
+}
+
+/* The time object, or its quantization interval. NULL: closed. */
+t_timeobject* py_timer_time(struct py_clock* c)
+{
+    return c->timer->time;
+}
+
+t_timeobject* py_timer_quantize(struct py_clock* c)
+{
+    return c->timer->quantize;
+}
+
+/* For the destructors of api.Clock and api.TimeObject. */
 void py_clock_free(struct py_clock* c)
 {
     py_clock_close(c);
@@ -253,6 +333,9 @@ void py_clock_free(struct py_clock* c)
         py_clock* oldest = py_retired;
         py_retired = oldest->next;
         py_retired_count--;
+        if (oldest->timer) {
+            object_free(oldest->timer);
+        }
         sysmem_freeptr(oldest);
     }
 }
@@ -271,12 +354,31 @@ int py_clock_delay(struct py_clock* c, double ms)
 void py_clock_unset(struct py_clock* c)
 {
     if (c->obj) {
-        clock_unset(c->clock);
+        if (c->timer) {
+            time_stop(c->timer->time);
+        } else {
+            clock_unset(c->clock);
+        }
         qelem_unset(c->qelem);
     }
 }
 
 /*--------------------------------------------------------------------------*/
+
+static void* py_timer_alloc(void)
+{
+    return object_alloc(py_timer_class);
+}
+
+/* Called by ext_main. */
+static void py_timer_init(void)
+{
+    t_class* c = class_new("py_timer", (method)py_timer_alloc, NULL, sizeof(py_timer), NULL, 0);
+    class_time_addattr(c, "delaytime", "Delay Time", TIME_FLAGS_USECLOCK | TIME_FLAGS_TRANSPORT);
+    class_time_addattr(c, "quantize", "Quantization", TIME_FLAGS_TICKSONLY);
+    class_register(CLASS_NOBOX, c);
+    py_timer_class = c;
+}
 
 /* For the first py object, and after the last. */
 static t_max_err py_sched_init(void)
@@ -284,13 +386,19 @@ static t_max_err py_sched_init(void)
     return py_sched_mutex ? MAX_ERR_NONE : systhread_mutex_new(&py_sched_mutex, SYSTHREAD_MUTEX_NORMAL);
 }
 
-static void py_sched_release(t_py* x)
+/* Close the clocks of x with first <= serial <= last. */
+static void py_clocks_close(t_py* x, uint64_t first, uint64_t last)
 {
     for (py_clock* c = py_clocks; c; c = c->next) {
-        if (c->owner == x) {
+        if (c->owner == x && first <= c->serial && c->serial <= last) {
             py_clock_close(c);
         }
     }
+}
+
+static void py_sched_release(t_py* x)
+{
+    py_clocks_close(x, 0, UINT64_MAX);
 }
 
 #endif // PY_SCHEDULE_H

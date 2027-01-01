@@ -1,0 +1,128 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<?xml-stylesheet href="./_c74_ref.xsl" type="text/xsl"?>
+
+<c74object name="py_ext" module="max" category="Python">
+	<digest>Write a Max object in Python</digest>
+	<description>
+		Runs a Python script that defines the object. The script marks one class with @api.external, or names it External. Its __init__ sets self.inlets and self.outlets (1 to 16, default 1). A message calls the method of its name. During the call, self.inlet is the inlet that the message came in on. self._outlets[i] sends with bang(), int(n), float(f), list(values) or anything(name, *args).
+	</description>
+
+	<!--METADATA-->
+	<metadatalist>
+		<metadata name="author">shakfu</metadata>
+		<metadata name="tag">Python</metadata>
+		<metadata name="tag">live coding</metadata>
+	</metadatalist>
+
+	<!--INLETS-->
+	<inletlist>
+		<inlet id="0" type="message">
+			<digest>Messages to the script</digest>
+			<description>The script sets the number of inlets. The left one also receives attributes, <m>reload</m> and <m>load</m>.</description>
+		</inlet>
+	</inletlist>
+
+	<!--OUTLETS-->
+	<outletlist>
+		<outlet id="0" type="message">
+			<digest>Output of the script</digest>
+			<description>self._outlets[0]. The script sets the number of outlets.</description>
+		</outlet>
+	</outletlist>
+
+	<!--ARGUMENTS-->
+	<objarglist>
+		<objarg name="script" optional="0" type="symbol">
+			<digest>Python script</digest>
+			<description>A .py file in Max's search path.</description>
+		</objarg>
+	</objarglist>
+
+	<!--MESSAGES-->
+	<methodlist>
+		<method name="bang">
+			<arglist />
+			<digest>Call bang()</digest>
+			<description>Calls the script's bang method.</description>
+		</method>
+		<method name="int">
+			<arglist>
+				<arg name="n" optional="0" type="int" />
+			</arglist>
+			<digest>Call int(n)</digest>
+			<description>Calls the script's int method.</description>
+		</method>
+		<method name="float">
+			<arglist>
+				<arg name="f" optional="0" type="float" />
+			</arglist>
+			<digest>Call float(f)</digest>
+			<description>Calls the script's float method.</description>
+		</method>
+		<method name="list">
+			<arglist>
+				<arg name="items" optional="0" type="list" />
+			</arglist>
+			<digest>Call list(*items)</digest>
+			<description>Calls the script's list method, with each item as an argument.</description>
+		</method>
+		<method name="anything">
+			<arglist>
+				<arg name="arguments" optional="1" type="list" />
+			</arglist>
+			<digest>Call the method of that name</digest>
+			<description>Calls the script's method of the message's name. Without one, calls anything(name, *args) if the script has it; else it is an error. Methods whose names start with _ cannot be called.</description>
+		</method>
+		<method name="reload">
+			<arglist />
+			<digest>Run the script again</digest>
+			<description>Makes a new instance; the state of the last one is lost. Inlets and outlets are added and removed at the right, so the others keep their patch cords. If the script does not load, the last instance stays.</description>
+		</method>
+		<method name="load">
+			<arglist>
+				<arg name="file" optional="0" type="symbol" />
+			</arglist>
+			<digest>Run another script</digest>
+			<description>Replaces the script, as <m>reload</m> does. The patch keeps the script in the object box.</description>
+		</method>
+		<method name="preset">
+			<arglist />
+			<digest>Save state in a preset object</digest>
+			<description>A connected <o>preset</o> sends this when it stores. Calls the script's preset method, which saves messages with api.preset_store().</description>
+		</method>
+		<method name="(pattr)">
+			<arglist />
+			<digest>Save a value with pattr</digest>
+			<description><o>pattr</o>, <o>autopattr</o> and <o>pattrstorage</o> read the value from the script's getvalue method and set it with setvalue. The script calls api.value_changed() when it changes the value.</description>
+		</method>
+		<method name="(mouse)">
+			<arglist />
+			<digest>Edit the script</digest>
+			<description>Double-click to open the script in a <o>py_code</o> window. Save writes the file and reloads it. Closing the window does the same after an edit.</description>
+		</method>
+	</methodlist>
+
+	<!--ATTRIBUTES-->
+	<attributelist>
+		<attribute name="autowatch" get="1" set="1" type="int" size="1">
+			<digest>Reload when the file changes</digest>
+			<description>With 1, a save of the script in any editor reloads it. Default 0.</description>
+		</attribute>
+		<attribute name="max_execution_time" get="1" set="1" type="int" size="1">
+			<digest>Stop code that runs longer (ms)</digest>
+			<description>Limit for each message, callback and load. Code that runs longer raises CodeTimeout. 0 sets no limit.</description>
+		</attribute>
+		<attribute name="name" get="1" set="0" type="symbol" size="1">
+			<digest>Name of the namespace</digest>
+			<description>For <o>py_repl</o>: @py with this name runs code in the script's namespace. Set it in the object box. Default: a unique name.</description>
+		</attribute>
+	</attributelist>
+
+	<!--SEEALSO-->
+	<seealsolist>
+		<seealso name="py" />
+		<seealso name="py_code" />
+		<seealso name="py_repl" />
+		<seealso name="js" />
+	</seealsolist>
+</c74object>

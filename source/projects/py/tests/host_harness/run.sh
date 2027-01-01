@@ -31,4 +31,4 @@ if ! link 2> "$work/undefined.txt"; then
     } > "$work/rest.c"
     link -w "$work/rest.c"
 fi
-"$work/host_test" "$work"
+"$work/host_test" "$work" "$py/../../../examples/py_ext"

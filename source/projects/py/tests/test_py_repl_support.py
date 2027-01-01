@@ -191,7 +191,7 @@ def test_names_survive_a_failing_attribute():
 def test_header_is_current():
     import py2c
     with open(os.path.join(PYDIR, "py_repl_support.py")) as f:
-        expected = py2c.repl_header(f.read())
+        expected = py2c.support_header("py_repl_support", f.read())
     with open(os.path.join(PYDIR, "py_repl_support.h")) as f:
         assert f.read() == expected, "run scripts/py2c.py in source/projects/py"
 
