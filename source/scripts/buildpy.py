@@ -1616,6 +1616,10 @@ class PythonBuilder(Builder):
         """install to prefix"""
         if self.prefix.exists():
             self.remove(self.prefix)
+        if self.build_type == "framework":
+            bin_link = self.prefix.parents[2] / "bin"  # see link_bin
+            if bin_link.is_symlink():
+                bin_link.unlink()
         # a framework install also replaces IDLE.app and Python Launcher.app in
         # /Applications/Python <ver>: keep them in the source tree instead
         apps = self.src_dir / "Applications"
@@ -1727,10 +1731,20 @@ class PythonBuilder(Builder):
                     / "Python"
                 )
                 self.cmd(f"install_name_tool -change {dylib} {to} {app}")
+                if self.is_max_package:
+                    self.link_bin()
         elif PLATFORM == "Linux":
             if self.build_type == "shared":
                 exe = self.prefix / "bin" / self.name_ver
                 self.cmd(f"patchelf --set-rpath '$ORIGIN'/../lib {exe}")
+
+    def link_bin(self):
+        """replace the links a framework install makes next to it with one relative link"""
+        # absolute ones break in a moved package. One per program would leave
+        # sys.exec_prefix, where pip installs compiled packages, at the old path
+        root = self.prefix.parents[2]
+        self.remove(root / "bin")
+        (root / "bin").symlink_to((self.prefix / "bin").relative_to(root))
 
     def post_process(self):
         """override by subclass if needed"""

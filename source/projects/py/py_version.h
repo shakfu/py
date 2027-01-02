@@ -3,6 +3,6 @@
 #ifndef PY_VERSION_H
 #define PY_VERSION_H
 
-#define PY_MXO_VERSION "0.5.1"
+#define PY_MXO_VERSION "0.5.2"
 
 #endif // PY_VERSION_H

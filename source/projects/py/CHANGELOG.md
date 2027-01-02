@@ -73,6 +73,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Fixed `framework-ext` and `framework-pkg` builds replacing `IDLE.app` and `Python Launcher.app` in `/Applications/Python <version>`, and failing where that folder is not writable, such as in CI.
 
+- Fixed the links in `support/bin` of `framework-pkg` builds, such as `python3`, which pointed to the folder of the build and were broken on other Macs. `support/bin` is now one relative link to the folder in `Python.framework`. A relative link for each program would leave `sys.exec_prefix`, where pip installs compiled packages, at the old path.
+
 - Fixed `import api` failing with `No module named 'api'` when another external, such as `zedit`, had started the Python they share. `py` registered `api` in the table of built-in modules, which Python reads only when it starts. `py` now adds `api` to `sys.modules` in that case.
 
 - Fixed `api.PyExternal` and `api.PyMxObject` using freed memory after their `py` object was deleted, for example when an imported module saved one. They now raise `RuntimeError`. Each use checks Max's registry for the object, over a list in `api` of wrappers to clear.
