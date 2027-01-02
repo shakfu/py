@@ -6680,6 +6680,7 @@ cdef class Path:
         """Copy file given destination filename and path id to a tempile"""
         cdef short outpath = 0
         cdef char outtempfile[MAX_PATH_CHARS]
+        outtempfile[0] = 0
         cdef short err = mx.path_copytotempfile(self.path_id, self.filename.encode(),
             &outpath, outtempfile)
         if err:
