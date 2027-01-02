@@ -1,6 +1,6 @@
 # The `api` module
 
-`import api` works in Python code that runs in `[py]` or `[py_ext]`. It wraps the Max C API. This guide goes by task. [`api.pyi`](../source/projects/py/api.pyi) lists every class and method with its docstring.
+`import api` works in Python code that runs in `[py]` or `[py_ext]`. It wraps the Max C API. Only `py` and its modules should use it: other externals that share `py`'s Python have no object for it to act on. This guide goes by task. [`api.pyi`](../source/projects/py/api.pyi) lists every class and method with its docstring.
 
 - [Two rules](#two-rules)
 - [Send output](#send-output)

@@ -14,15 +14,15 @@ ln -sfn "$py/modules" "$work/py.mxo/Contents/Resources/modules"
 
 flags="-g -w $CFLAGS $(python3-config --includes) -I$py -I$sdk/max-includes -I$sdk/msp-includes -I$sdk/jit-includes"
 pids=
-for source in "$py/api.c" "$py/py.c" "$py/py_editor.c" "$here/max_host.c" "$here/host_test.c"; do
+for source in "$py/api.c" "$py/py.c" "$py/py_editor.c" "$here/max_host.c" "$here/host_test.c" "$here/shared_test.c"; do
     cc $flags -c "$source" -o "$work/$(basename "$source" .c).o" & pids="$pids $!"
 done
 cc -w "$py/tests/preset_test.c" -o "$work/preset_test" & pids="$pids $!"
 for pid in $pids; do wait "$pid"; done
 "$work/preset_test"
 
-objects="$work/api.o $work/py.o $work/py_editor.o $work/max_host.o $work/host_test.o"
-link() { cc $CFLAGS $objects "$@" -o "$work/host_test" $(python3-config --ldflags --embed); }
+objects="$work/api.o $work/py.o $work/py_editor.o $work/max_host.o"
+link() { cc $CFLAGS $objects "$work/host_test.o" "$@" -o "$work/host_test" $(python3-config --ldflags --embed); }
 # the Max functions that max_host.c lacks stop the test if they are called
 echo > "$work/rest.c"
 if ! link 2> "$work/undefined.txt"; then
@@ -31,4 +31,7 @@ if ! link 2> "$work/undefined.txt"; then
     } > "$work/rest.c"
     link -w "$work/rest.c"
 fi
+cc -w $CFLAGS $objects "$work/shared_test.o" "$work/rest.c" -o "$work/shared_test" $(python3-config --ldflags --embed)
+"$work/shared_test" "$work"
+"$work/shared_test" "$work" other-api
 "$work/host_test" "$work" "$py/../../../examples/py_ext"

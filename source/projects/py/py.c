@@ -608,6 +608,42 @@ static void py_add_modules_path(t_py* x)
     }
 }
 
+#if PY_WITH_API
+static int py_api_builtin; // api is in the table of built-in modules
+
+/* Python reads that table when it starts. If another external started it, add
+ * api to sys.modules instead. Needs the GIL. */
+static void py_add_api(t_py* x)
+{
+    if (py_api_builtin) {
+        return;
+    }
+    PyObject* modules = PyImport_GetModuleDict(); // borrowed
+    PyModuleDef* def = (PyModuleDef*)PyInit_api(); // borrowed: a static definition
+    PyObject* module = PyDict_GetItemString(modules, "api"); // borrowed
+    if (module) {
+        if (!PyModule_Check(module) || PyModule_GetDef(module) != def) {
+            PyErr_Clear();
+            py_error(x, "another module named 'api' is loaded: py's own is not available");
+        }
+        return;
+    }
+
+    PyObject* machinery = PyImport_ImportModule("importlib.machinery");
+    PyObject* spec = machinery ? PyObject_CallMethod(machinery, "ModuleSpec", "sO", "api", Py_None) : NULL;
+    module = spec && def ? PyModule_FromDefAndSpec(def, spec) : NULL;
+    if (!module || PyDict_SetItemString(modules, "api", module) != 0
+        || PyModule_ExecDef(module, def) != 0) {
+        py_handle_error(x, "could not create the api module");
+        PyDict_DelItemString(modules, "api"); // not half made
+        PyErr_Clear();
+    }
+    Py_XDECREF(module);
+    Py_XDECREF(spec);
+    Py_XDECREF(machinery);
+}
+#endif
+
 /**
  * @brief main init function called within body of `py_new`
  *
@@ -628,6 +664,8 @@ void py_init(t_py* x)
         /* Add the cythonized 'api' built-in module, before Py_Initialize */
         if (PyImport_AppendInittab("api", PyInit_api) == -1) {
             py_error(x, "failed to add API module to builtin modules table");
+        } else {
+            py_api_builtin = 1;
         }
 #endif
 
@@ -660,6 +698,9 @@ void py_init(t_py* x)
         return;
     }
     py_add_modules_path(x);
+#if PY_WITH_API
+    py_add_api(x);
+#endif
 
     // a taken @name falls back here; the name setter then reports it once
     if (!py_name_available(x->obj.name)) {

@@ -69,6 +69,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Fixed `import api` failing with `No module named 'api'` when another external, such as `zedit`, had started the Python they share. `py` registered `api` in the table of built-in modules, which Python reads only when it starts. `py` now adds `api` to `sys.modules` in that case.
+
 - Fixed `api.PyExternal` and `api.PyMxObject` using freed memory after their `py` object was deleted, for example when an imported module saved one. They now raise `RuntimeError`. Each use checks Max's registry for the object, over a list in `api` of wrappers to clear.
 
 - Fixed `api` wrappers using freed memory after Max deleted their object, as when a user deletes a box. `MaxObject`, its subclasses, `Patcher`, `Box` and `Patchline` kept a pointer that nothing cleared. They now raise `RuntimeError`, and `exists()` tells. One hidden object receives the deletions from Max for all wrappers, over each `py` object receiving its own, because a wrapper in an imported module can outlive the `py` object that made it. `List.get` and `Hashtab.lookup` return the stored wrapper, so they raise for a deleted object too.
