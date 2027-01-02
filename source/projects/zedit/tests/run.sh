@@ -13,7 +13,7 @@ mkdir -p "$work"
 
 build() {
     out=$1; shift
-    cc $CFLAGS -g -Wall -I"$zedit" -I"$spore/include" \
+    cc $CFLAGS -g -Wall -I"$zedit" -I"$zedit/../mamba" -I"$spore/include" \
         -I"$zedit/../../max-sdk-base/c74support/max-includes" \
         $(python3-config --includes) "$@" "$here/max_stubs.c" \
         -o "$work/$out" $(python3-config --ldflags --embed)

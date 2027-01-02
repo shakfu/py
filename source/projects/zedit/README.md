@@ -81,7 +81,7 @@ curl -H "Authorization: Bearer $TOKEN" -d '{"content": "print(123)"}' $BASE/api/
 
 ## Testing
 
-`tests/run.sh` tests `py.h` and the webserver without Max. `make test` at the root of the repository runs it. To use the web interface without Max, see [test-server](test-server/TEST-SERVER-README.md).
+`tests/run.sh` tests [`py.h`](../mamba/py.h) and the webserver without Max. `make test` at the root of the repository runs it. To use the web interface without Max, see [test-server](test-server/TEST-SERVER-README.md).
 
 ## Known Issues
 

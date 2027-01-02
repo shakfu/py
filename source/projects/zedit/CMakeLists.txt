@@ -17,6 +17,7 @@ python3_external(
         ${SPORE_DIR}/src/server.c
         ${SPORE_DIR}/src/static.c
     INCLUDE_DIRS
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mamba # py.h
         ${SPORE_DIR}/include
 )
 

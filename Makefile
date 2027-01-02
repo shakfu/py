@@ -25,7 +25,7 @@ SUPPORT_HEADERS := build/support-headers
 CODESIGN_IDENTITY ?= -
 
 
-.PHONY: all build api stub clean setup update-submodules link test local strip-support $(VARIANTS)
+.PHONY: all build api stub clean setup update-submodules link test test-load-order local strip-support $(VARIANTS)
 
 all: build
 
@@ -78,6 +78,11 @@ test:
 	@cmake -S . -B build && \
 		cmake --build build --config Release --target py_code_tests py_code_lsp_integration && \
 		cd build && ctest -C Release --output-on-failure
+
+# do the externals that embed Python share it, in any order?
+test-load-order:
+	@$(MAKE) local TARGETS="py zedit mamba"
+	@sh source/tests/load_order/run.sh externals py zedit mamba
 
 clean:
 	@rm -rf exterals build
