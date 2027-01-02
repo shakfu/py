@@ -173,6 +173,7 @@ static void* take_gil(void* done)
         int (*initialized)(void) = (int (*)(void))python(loaded[i].name, "Py_IsInitialized");
         int (*ensure)(void) = (int (*)(void))python(loaded[i].name, "PyGILState_Ensure");
         void (*release)(int) = (void (*)(int))python(loaded[i].name, "PyGILState_Release");
+        if (!initialized) continue; // zedit's static-ext build hides its Python
         if (initialized()) release(ensure());
     }
     __atomic_store_n((int*)done, 1, __ATOMIC_SEQ_CST);

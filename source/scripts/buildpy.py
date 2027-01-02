@@ -82,7 +82,7 @@ PYTHON = sys.executable
 PLATFORM = platform.system()
 ARCH = platform.machine()
 PY_VER_MINOR = sys.version_info.minor
-DEFAULT_PY_VERSION = "3.13.11"
+DEFAULT_PY_VERSION = "3.13.15"
 DEBUG = getenv("DEBUG", default=True)
 COLOR = getenv("COLOR", default=True)
 
@@ -90,7 +90,7 @@ COLOR = getenv("COLOR", default=True)
 # platform-specific config
 
 if PLATFORM == "Darwin":
-    MACOSX_DEPLOYMENT_TARGET = setenv("MACOSX_DEPLOYMENT_TARGET", "11.0")
+    MACOSX_DEPLOYMENT_TARGET = setenv("MACOSX_DEPLOYMENT_TARGET", "12.0")
     BUILD_TYPES = [
         "local",
         "shared-ext",
@@ -337,7 +337,6 @@ BASE_CONFIG = {
             "-I$(srcdir)/Modules/expat",
             "-DHAVE_EXPAT_CONFIG_H",
             "-DUSE_PYEXPAT_CAPI",
-            "-DXML_DEV_URANDOM",
         ],
         "readline": ["readline.c", "-lreadline", "-ltermcap"],
         "resource": ["resource.c"],
@@ -794,8 +793,7 @@ class PythonConfig315(PythonConfig314):
 
         self.cfg["extensions"].update(
             {
-                # compiled into libpython so static builds link it: XML_DEV_URANDOM
-                # needs a header 3.15 no longer ships in this include path
+                # compiled into libpython so static builds link it; 3.15 adds xcs.c
                 "pyexpat": [
                     "expat/xmlparse.c",
                     "expat/xmlrole.c",

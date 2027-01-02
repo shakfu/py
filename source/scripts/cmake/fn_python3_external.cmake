@@ -1,12 +1,12 @@
 unset(CMAKE_OSX_DEPLOYMENT_TARGET)
-set(CMAKE_OSX_DEPLOYMENT_TARGET "10.15" CACHE STRING "requires >= 10.15" FORCE)
+# Xcode 27 rejects deployment targets below 12.0
+set(CMAKE_OSX_DEPLOYMENT_TARGET "12.0" CACHE STRING "requires >= 12.0" FORCE)
 set(CMAKE_EXPORT_COMPILE_COMMANDS True)
 
 function(python3_external)
     set(options
         DEBUG
         INCLUDE_COMMONSYMS
-        MIN_API
     )
     set(oneValueArgs 
         PROJECT_NAME
@@ -136,17 +136,11 @@ function(python3_external)
         )
     endif()
 
-    if(PY3EXT_MIN_API)
-        include_directories( 
-            "${C74_INCLUDES}"
-        )
-    else()
-        include_directories(
-            "${MAX_SDK_INCLUDES}"
-            "${MAX_SDK_MSP_INCLUDES}"
-            "${MAX_SDK_JIT_INCLUDES}"
-        )
-    endif()
+    include_directories(
+        "${MAX_SDK_INCLUDES}"
+        "${MAX_SDK_MSP_INCLUDES}"
+        "${MAX_SDK_JIT_INCLUDES}"
+    )
 
     add_library( 
         ${PY3EXT_PROJECT_NAME} 

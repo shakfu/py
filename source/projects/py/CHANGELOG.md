@@ -45,6 +45,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Changed the minimum macOS to 12.0, because Xcode 27 rejects lower targets, and the default bundled Python to 3.13.15. `buildpy.py` no longer passes `-DXML_DEV_URANDOM` for any version: the newer expat in 3.13.15 does not compile with it. `buildpy.py` and `fn_python3_external.cmake` are now the same files as in py-js. Delete `build/install` and `support/Python.framework` to rebuild a Python made before.
+
 - Double-click now opens a window with a `py_code` box, with Save, Load, Revert and Run buttons. `jed` has no Python highlighting; it still opens when `py_code` is missing. Save writes the file the text came from, and `@file` is read when the editor first opens. `py_editor_abi.h` declares the interface.
 
 - Changed `Outlet.anything` to also take separate arguments, as in `anything("note", 60, 100)`, and `Outlet.list` to also take a tuple.
@@ -99,7 +101,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Fixed `libpython3.13.dylib` and `Python.framework` lacking the libraries of their built-in modules: CPython links neither with them, so built-in `_ssl` failed with `symbol not found '_X509_OBJECT_free'`, and `_bz2`, `_lzma` and `_scproxy` of `shared-ext` resolved only if the host had loaded those libraries. `buildpy.py` now passes OpenSSL, bzip2 and xz in `LIBS` with `-hidden-l`, plus libffi and SystemConfiguration. Hidden, OpenSSL cannot clash with another copy in Max; `static-ext` links it the same way, so `py.mxo` exports 1937 symbols, down from 7503.
 
-- Fixed `py.mxo` built against a `buildpy.py` Python targeting macOS 11.0 while `libpython` targeted 12.6, so it needed 12.6 regardless. The deployment target is now read from the bundled Python's `sysconfig`, over a second hard-coded value that can drift, and the `buildpy.py` default is 11.0.
+- Fixed `py.mxo` built against a `buildpy.py` Python targeting macOS 11.0 while `libpython` targeted 12.6, so it needed 12.6 regardless. The deployment target is now read from the bundled Python's `sysconfig`, over a second hard-coded value that can drift, and the `buildpy.py` default is 12.0.
 
 - Fixed `buildpy.py` never rebuilding a missing OpenSSL, bzip2 or xz: the check tested that each library list was non-empty, not that the files exist. The externals now link those libraries by path or with `LINK_DEPENDS`, so CMake relinks when they are rebuilt.
 
