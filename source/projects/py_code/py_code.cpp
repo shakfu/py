@@ -85,10 +85,10 @@ class Python : public Language {
 
 	/* The editor window of py (py_editor_abi.h). */
 	void editor_set(const py_editor_state &s);
+	bool runs() const { return !mOwned || (mButtons & EDITOR_RUN); }
 	bool modified();
 
   private:
-	bool runs() const { return !mOwned || (mButtons & EDITOR_RUN); }
 	void notify_owner(long event, const std::string &text, const char *path = nullptr);
 
 	t_py_code *px() const { return (t_py_code *)x; }
@@ -437,7 +437,21 @@ static void editor_get(t_mxcode *x, py_editor_state *s) {
 	s->modified = static_cast<Python *>(x->lang)->modified();
 }
 
+/* As Cmd-Shift-Return. Evaluating changes the editor: main thread only. */
+static void do_bang(t_mxcode *x, t_symbol *, short, t_atom *) {
+	if (static_cast<Python *>(x->lang)->runs())
+		evaluate(x, EvalModeDocument);
+}
+
+static void py_code_bang(t_mxcode *x) {
+	if (systhread_ismainthread())
+		do_bang(x, nullptr, 0, nullptr);
+	else
+		defer_low(x, (method)do_bang, nullptr, 0, nullptr);
+}
+
 static void init(t_class *c) {
+	class_addmethod(c, (method)py_code_bang, "bang", 0);
 	class_addmethod(c, (method)editor_set, "editor_set", A_CANT, 0);
 	class_addmethod(c, (method)editor_get, "editor_get", A_CANT, 0);
 	CLASS_ATTR_SYM(c, "lsp", 0, t_py_code, lsp);

@@ -1616,7 +1616,10 @@ class PythonBuilder(Builder):
         """install to prefix"""
         if self.prefix.exists():
             self.remove(self.prefix)
-        self.cmd("make install", cwd=self.src_dir)
+        # a framework install also replaces IDLE.app and Python Launcher.app in
+        # /Applications/Python <ver>: keep them in the source tree instead
+        apps = self.src_dir / "Applications"
+        self.cmd(f"make install PYTHONAPPSDIR='{apps}'", cwd=self.src_dir)
 
     def clean(self):
         """clean installed build"""

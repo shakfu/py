@@ -19,7 +19,7 @@
 	<inletlist>
 		<inlet id="0" type="message">
 			<digest>Messages and attributes</digest>
-			<description>Receives <m>theme</m>, <m>themes</m>, <m>snippets</m>, <m>scrollspeed</m> and attribute messages.</description>
+			<description>Receives <m>bang</m>, <m>theme</m>, <m>themes</m>, <m>snippets</m>, <m>scrollspeed</m> and attribute messages.</description>
 		</inlet>
 	</inletlist>
 
@@ -52,6 +52,11 @@
 				<br />Up/Down move by visual row; PageUp/PageDown by a page; Cmd+Up/Down to the document start/end.
 				<br />Cmd+Z, Cmd+Shift+Z: undo, redo. Cmd+X, Cmd+C, Cmd+V, Cmd+A: cut, copy, paste, select all.
 			</description>
+		</method>
+		<method name="bang">
+			<arglist />
+			<digest>Evaluate the whole text</digest>
+			<description>Same as Cmd+Shift+Return. A bang from the scheduler thread, such as from <o>metro</o> with Overdrive on, is deferred to the main thread.</description>
 		</method>
 		<method name="(mouse)">
 			<arglist />

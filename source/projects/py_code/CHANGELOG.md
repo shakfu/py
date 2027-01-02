@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Added `bang`, which evaluates the whole text, as Cmd-Shift-Return does.
+
 - Added `editor_set` and `editor_get`, with which `py` uses a `py_code` box as its double-click editor: Save, Load, Revert and Run buttons, Cmd-S, and Shift-Return to run a line in the `py` object. Interface: `py/py_editor_abi.h`.
 
 - Added `core/scroll.{h,cpp}`: `Layout`'s scroll and scroll bar as `pyc::Scroll`, which `Layout` forwards to. `py_repl` scrolls two `Layout`s with one `Scroll`, so the scroll math exists once.
