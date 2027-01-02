@@ -2,6 +2,7 @@
 
 import http.client
 import json
+import re
 import signal
 import subprocess
 import sys
@@ -57,6 +58,15 @@ class TestWeb(unittest.TestCase):
         self.assertEqual(status, 200)
         return json.loads(text.partition("\n\n")[2])["output"]
 
+    def test_page_files(self):
+        status, page = self.srv.request("GET", "/")
+        self.assertEqual(status, 200)
+        files = re.findall(r'<(?:script|link)[^>]*?(?:src|href)="(?!https?:|//)([^"]+)"', page)
+        self.assertIn("js/editor.min.js", files)
+        for name in files:
+            with self.subTest(name):
+                self.assertEqual(self.srv.request("GET", "/" + name)[0], 200)
+
     def test_token_needs_a_login_code(self):
         self.assertEqual(len(self.srv.token), 64)
         for method in ("GET", "POST"):
@@ -75,7 +85,7 @@ class TestWeb(unittest.TestCase):
     def test_page_is_public(self):
         status, text = self.srv.request("GET", "/")
         self.assertEqual(status, 200)
-        self.assertIn("editor.bundle.js", text)
+        self.assertIn("editor.min.js", text)
 
     def test_api_needs_the_token(self):
         marker = "ran = 1"

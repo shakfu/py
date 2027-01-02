@@ -24,4 +24,15 @@ build web_harness -DZEDIT_LOGIN_SECONDS=1 "$here/web_harness.c" "$zedit/zedit_we
     "$spore/src/buf.c" "$spore/src/http.c" "$spore/src/json.c" "$spore/src/server.c" "$spore/src/static.c"
 "$work/web_harness"
 env -u CFLAGS make -C "$zedit/test-server" BUILD="$work"
-python3 -B "$here/test_web.py" "$work/test-server" "$zedit/web/public"
+
+# zedit.c in a package without sources, as git has the files
+res=$work/package/externals/zedit.mxo/Contents/Resources
+rm -rf "$work/package"
+mkdir -p "$res"
+cp -R "$zedit/web/public" "$res"
+rm -f "$res/public/js/editor.bundle.js"
+ln -s "$(python3-config --prefix)/lib" "$res/lib"
+# -dead_strip: only the tested functions need stubs
+build package_harness -DRELEASE -DPY_STATIC_EXT -Wl,-dead_strip "$here/package_harness.c"
+root=$("$work/package_harness" "$work/package")
+python3 -B "$here/test_web.py" "$work/test-server" "$root"

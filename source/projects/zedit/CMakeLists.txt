@@ -21,6 +21,13 @@ python3_external(
 )
 
 if(APPLE AND NOT BUILD_VARIANT STREQUAL local)
+	# serve the page from the bundle, not from the source folder
+	target_compile_definitions(${PROJECT_NAME} PRIVATE RELEASE)
+
+	# the copy below only runs on a relink
+	file(GLOB_RECURSE WEB_FILES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/web/public/*)
+	set_property(TARGET ${PROJECT_NAME} APPEND PROPERTY LINK_DEPENDS ${WEB_FILES})
+
 	set(RESOURCES "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/${${PROJECT_NAME}_EXTERN_OUTPUT_NAME}.mxo/Contents/Resources")
 
 	add_custom_command(
@@ -31,6 +38,11 @@ if(APPLE AND NOT BUILD_VARIANT STREQUAL local)
 		WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
 		COMMENT "Generating public web directory"
 	)
+endif()
+
+if(APPLE AND BUILD_VARIANT STREQUAL static-ext)
+	# other externals' extension modules would bind to an exported Python C API
+	target_link_options(${PROJECT_NAME} PRIVATE -Wl,-exported_symbol,_ext_main)
 endif()
 
 # py.h and the web server without Max; skipped (77) without python3-config

@@ -615,7 +615,7 @@ t_py* py_init(t_class* c)
 
     if (c && initialize) { // special-case pythonhome config, only makes sense if c not NULL
 
-#if defined(__APPLE__) && defined(BUILD_STATIC)
+#if defined(__APPLE__) && (defined(BUILD_STATIC) || defined(PY_STATIC_EXT)) // static-ext, shared-ext
     const char* resources_path = string_getptr(
         py_get_path_to_external(c, "/Contents/Resources"));
     python_home = Py_DecodeLocale(resources_path, NULL);

@@ -15,23 +15,14 @@ For simpler examples of user interfaces which interact with python3 externals se
 
 ## Usage
 
-You have to setup the project before being able to use it:
+From the root of the repository:
 
-```bash
-cd py-js/source/projects/zedit/web
-make
-```
+| Command | Serves the editor from | Python |
+|---|---|---|
+| `make local TARGETS=zedit` | `zedit/webroot`, a symlink to `zedit/web/public` | the installed one |
+| `make static-ext TARGETS=zedit` | `zedit.mxo/Contents/Resources/public` | inside `zedit.mxo` |
 
-then return to the root of the project
-
-```bash
-cd py-js
-make dev
-```
-
-It is possible to build the external and embed everything into a bundle by building the project in Release mode.
-
-This will build and deploy the javascript / typescript code to the `zedit/web/public` folder. There is folder called `zedit/webroot` which is a symlink to the above public folder.
+Use `static-ext` to distribute `zedit.mxo`. After editing `web/editor.mjs` or `web/index.html`, run `make` in `zedit/web`, then build again.
 
 Note that the `n4m` folder contains an alternative impplementation which can be ignored for the time being as it is a work-in-pgress
 

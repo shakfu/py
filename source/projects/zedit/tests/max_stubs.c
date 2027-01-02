@@ -107,8 +107,15 @@ char* strncpy_zero(char* d, C74_CONST char* s, long n) { snprintf(d, n, "%s", s)
 short class_getpath(t_class* c) { (void)c; return 0; }
 short locatefile_extended(char* n, short* p, t_fourcc* t, C74_CONST t_fourcc* l, short k) { (void)p; (void)t; (void)l; (void)k; return access(n, R_OK) != 0; }
 short open_dialog(char* n, short* p, t_fourcc* t, t_fourcc* l, short k) { (void)n; (void)p; (void)t; (void)l; (void)k; return 1; }
-void path_splitnames(C74_CONST char* p, char* a, char* b) { (void)p; *a = *b = 0; }
+void path_splitnames(C74_CONST char* p, char* a, char* b) 
+{
+    const char* slash = strrchr(p, '/');
+    int n = slash ? (int)(slash - p) : 0;
+    strcpy(b, slash ? slash + 1 : p);
+    sprintf(a, "%.*s", n, p);
+}
 t_max_err path_toabsolutesystempath(C74_CONST short p, C74_CONST char* in, char* out) { (void)p; strcpy(out, in); return 0; }
-t_string* string_new(C74_CONST char* s) { (void)s; return NULL; }
-void string_append(t_string* x, C74_CONST char* s) { (void)x; (void)s; }
-const char* string_getptr(t_string* x) { (void)x; return ""; }
+short path_nameconform(C74_CONST char* a, char* b, long s, long t) { (void)s; (void)t; strcpy(b, a); return 0; }
+t_string* string_new(C74_CONST char* s) { char* p = calloc(1, 4096); strcpy(p, s); return (t_string*)p; }
+void string_append(t_string* x, C74_CONST char* s) { strcat((char*)x, s); }
+const char* string_getptr(t_string* x) { return (const char*)x; }
